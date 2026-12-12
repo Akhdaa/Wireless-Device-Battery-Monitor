@@ -233,17 +233,19 @@ pub fn setup() -> i32 {
 
 /// `--cpu-temp-remove`, run elevated: the task, PawnIO if it was ours, and the folder.
 pub fn remove() -> i32 {
-    use std::os::windows::process::CommandExt;
     let dir = folder();
     schtasks(&["/End", "/TN", TASK]);
     schtasks(&["/Delete", "/TN", TASK, "/F"]);
     let driver_gone = !dir.join(OUR_DRIVER).exists() || winget("uninstall", &[], false);
-    // This process may be the copy in the folder: the folder goes a few seconds after it ends.
-    let system = crate::install::known_folder(&FOLDERID_System);
-    // Started in System32, so "ping" is Windows' own; a quote first would be eaten by cmd.
-    let command = format!("ping -n 6 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display());
-    let scheduled = Command::new(system.join("cmd.exe")).arg("/c").raw_arg(&command).current_dir(&system).creation_flags(NO_WINDOW).spawn().is_ok();
-    if driver_gone && scheduled { 0 } else { 2 }
+    // The helper that was just ended may hold its file for a moment; the widget does the removing,
+    // so the folder never holds this process.
+    let gone = (0..20).any(|_| {
+        !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            false
+        }
+    });
+    if driver_gone && gone { 0 } else { 2 }
 }
 
 /// PawnIO with one module loaded.
