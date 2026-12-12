@@ -687,6 +687,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::rapoo::poll_quick(&mut ctx); // short listen; the full read waits for report 07, and the VT3SE is asked briefly
     drivers::rapoo_v700::poll_quick(&mut ctx);
     drivers::leobog_gm5_se::poll_quick(&mut ctx);
+    drivers::rainy75v2::poll_quick(&mut ctx); // push-only, ~5 s period: a short peek only
     drivers::ninjutso::poll(&mut ctx);
     drivers::jabra::poll(&mut ctx);
     drivers::jbl_quantum800::poll(&mut ctx);
