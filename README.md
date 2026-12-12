@@ -819,11 +819,12 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 BatteryHub has no telemetry, accounts or ads. Battery levels, history and settings stay on your PC.
 
-It connects to the internet only for what you ask for:
+It sends nothing about you or your devices, only its own version number. These are all its connections:
 
-- **Updates and *Other versions...***: the version list, checksums and setups come from GitHub (`api.github.com`, `github.com` and GitHub's download servers). The check at startup is off until you turn it on. GitHub sees your IP address, as with any download: [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **Release list for the *Help* menu**: read from GitHub when BatteryHub starts, and again when you open the menu, normally at most once an hour.
+- **Updates and *Other versions...***: the version list, checksums and setups come from GitHub (`api.github.com`, `github.com` and GitHub's download servers). The update check at startup is off until you turn it on. GitHub sees your IP address, as with any download: [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **CPU temperature** (off by default): switching it on installs the [PawnIO](https://pawnio.eu) driver with Microsoft's winget, unless you have it.
-- **Links in the menu** (GitHub, Discord, tip page, speed test) open in your browser. A device request is only copied; you post it yourself. A problem report opens as a filled-in GitHub form, so GitHub receives its text then, and it becomes public only when you submit it.
+- **Links in the menu** (GitHub, Discord, tip page, speed test) open in your browser. A device request is only copied; you post it yourself.
 
 ## Contributors
 
