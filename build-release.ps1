@@ -9,13 +9,23 @@ if (-not $env:CARGO_TARGET_DIR -and $PSScriptRoot.Length -gt 100) {
     $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'batteryhub-target'
 }
 
+# One setup holds both programs (x64 and ARM64) and installs the one for the machine's processor.
+# ARM64 needs: rustup target add aarch64-pc-windows-msvc, and the Visual Studio component
+# "MSVC ... ARM64/ARM64EC build tools".
 cargo build --release --locked --bins
 if ($LASTEXITCODE) { throw 'cargo build failed' }
+cargo build --release --locked --bins --target aarch64-pc-windows-msvc
+if ($LASTEXITCODE) { throw 'cargo build (ARM64) failed' }
 
 $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
 $release = Join-Path $target 'release'
 
-$env:BH_PAYLOAD_DIR = $release
+$payload = Join-Path $target 'payload'
+Remove-Item $payload -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory (Join-Path $payload 'x64'), (Join-Path $payload 'arm64') | Out-Null
+Copy-Item (Join-Path $release 'batteryhub-taskbar.exe') (Join-Path $payload 'x64')
+Copy-Item (Join-Path $target 'aarch64-pc-windows-msvc\release\batteryhub-taskbar.exe') (Join-Path $payload 'arm64')
+$env:BH_PAYLOAD_DIR = $payload
 cargo build --release --locked --manifest-path installer\Cargo.toml
 if ($LASTEXITCODE) { throw 'setup build failed' }
 

@@ -20,6 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+          targets: aarch64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -33,13 +34,19 @@ jobs:
       - name: Documentation tests
         run: cargo test --release --locked --doc
 
-      - name: Build the program
-        run: cargo build --release --locked --bins
+      - name: Build the program (x64 and ARM64, cross-compiled; the ARM64 one is not run here)
+        run: |
+          cargo build --release --locked --bins
+          cargo build --release --locked --bins --target aarch64-pc-windows-msvc
 
       - name: Build and test the setup
         shell: pwsh
         run: |
-          $env:BH_PAYLOAD_DIR = Join-Path $PWD 'target\release'
+          $payload = Join-Path $PWD 'target\payload'
+          New-Item -ItemType Directory "$payload\x64", "$payload\arm64" | Out-Null
+          Copy-Item target\release\batteryhub-taskbar.exe "$payload\x64"
+          Copy-Item target\aarch64-pc-windows-msvc\release\batteryhub-taskbar.exe "$payload\arm64"
+          $env:BH_PAYLOAD_DIR = $payload
           cargo test --release --locked --manifest-path installer/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path installer/Cargo.toml

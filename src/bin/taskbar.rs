@@ -10159,7 +10159,7 @@ unsafe fn show_menu_once(
                             icons.set(sub, id as u32, false, ui::glyph::CHIP);
                         }
                     }
-                    if !cpu_readable {
+                    if !cpu_readable && batteryhub::cpuhelper::SUPPORTED {
                         let _ = AppendMenuW(sub, MF_STRING, ID_CPU_ADMIN, &windows::core::HSTRING::from(tr("CPU temperature: allow with administrator rights...")));
                         icons.set(sub, ID_CPU_ADMIN as u32, false, ui::glyph::SHIELD);
                     }

@@ -74,8 +74,11 @@ pub fn helper_exe() -> PathBuf {
     folder().join(EXE)
 }
 
+/// The PawnIO modules read x86 registers (MSRs), so there is no processor temperature on ARM.
+pub const SUPPORTED: bool = cfg!(any(target_arch = "x86", target_arch = "x86_64"));
+
 pub fn installed() -> bool {
-    helper_exe().exists()
+    SUPPORTED && helper_exe().exists()
 }
 
 /// Installed, and a helper the widget can work with.
