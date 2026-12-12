@@ -49,7 +49,7 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 
 ## Contents
 
-[Download](#download) · [Support the project](#support-the-project) · [Problem with a new version?](#problem-with-a-new-version-downgrade-and-report-it) · [Features](#features) · [Using it](#using-it) · [Your own language](#translations-create-your-own-language) · [Setup](#setup-install--update--uninstall) · [Resource usage vs. the original](#resource-usage-vs-the-original) · [Taskbar compatibility](#taskbar-compatibility) · [Supported devices](#supported-devices) · [Unsupported devices](#unsupported-devices) · [Testing](#testing) · [Building](#building-from-source) · [Contributors](#contributors) · [License](#license)
+[Download](#download) · [Support the project](#support-the-project) · [Problem with a new version?](#problem-with-a-new-version-downgrade-and-report-it) · [Features](#features) · [Using it](#using-it) · [Your own language](#translations-create-your-own-language) · [Setup](#setup-install--update--uninstall) · [Resource usage vs. the original](#resource-usage-vs-the-original) · [Taskbar compatibility](#taskbar-compatibility) · [Supported devices](#supported-devices) · [Unsupported devices](#unsupported-devices) · [Testing](#testing) · [Building](#building-from-source) · [Code signing policy](#code-signing-policy) · [Privacy](#privacy) · [Contributors](#contributors) · [License](#license)
 
 ## Download
 
@@ -59,7 +59,7 @@ Get **`BatteryHub-Taskbar-Setup-v2.9.exe`** from the [**latest release**](../../
 - Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
 - It does not interfere with the original C++ BatteryHub if you have that installed too.
 - Windows may show a SmartScreen warning because the file is not code-signed: *More info* → *Run anyway*.
-- **Smart App Control** (Windows 11) blocks unsigned programs it does not know yet and has no *Run anyway*. That is about the missing signature, not a virus found; BatteryHub cannot be installed there until the setup is signed or known to Microsoft.
+- **Smart App Control** (Windows 11) blocks unsigned programs it does not know yet and has no *Run anyway*. That is about the missing signature, not a virus found; BatteryHub cannot be installed there until the setup is signed or known to Microsoft. Signing is being prepared through the SignPath Foundation: see the [code signing policy](#code-signing-policy).
 
 ## Support the project
 
@@ -804,6 +804,26 @@ cargo build --release --locked --bin batteryhub-json
 ```
 
 The program prints one JSON array and exits. Each device's `measuredAt` is the battery timestamp in Unix seconds, or `null` when BatteryHub has no timestamp for the reading. For cached data, this can be earlier than the CLI run. Use it alongside `connected` and `asleep` to decide whether to act on a reading.
+
+## Code signing policy
+
+**Releases are not signed yet.** BatteryHub is applying to the SignPath Foundation; from the first signed release on:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committer, reviewer and approver:** [@ferloom](https://github.com/ferloom). Pull requests from anyone else are reviewed before they are merged, and every release is approved for signing by hand.
+- Only files built from this repository by [GitHub Actions](.github/workflows/ci.yml) are signed: the program and its setup.
+- Report a problem with a signed file in the [issues](../../issues).
+
+## Privacy
+
+BatteryHub has no telemetry, accounts or ads. Battery levels, history and settings stay on your PC.
+
+It connects to the internet only for what you ask for:
+
+- **Updates and *Other versions...***: the version list, checksums and setups come from GitHub (`api.github.com`, `github.com` and GitHub's download servers). The check at startup is off until you turn it on. GitHub sees your IP address, as with any download: [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **CPU temperature** (off by default): switching it on installs the [PawnIO](https://pawnio.eu) driver with Microsoft's winget, unless you have it.
+- **Links in the menu** (GitHub, Discord, tip page, speed test) open in your browser. A device request is only copied; you post it yourself. A problem report opens as a filled-in GitHub form, so GitHub receives its text then, and it becomes public only when you submit it.
 
 ## Contributors
 
