@@ -34,24 +34,25 @@ jobs:
       - name: Documentation tests
         run: cargo test --release --locked --doc
 
-      - name: Build the program (x64 and ARM64, cross-compiled; the ARM64 one is not run here)
+      - name: Build the program (ARM64 is cross-compiled and not run here)
         run: |
           cargo build --release --locked --bins
           cargo build --release --locked --bins --target aarch64-pc-windows-msvc
 
-      - name: Build and test the setup
+      - name: Build and test the setups
         shell: pwsh
         run: |
-          $payload = Join-Path $PWD 'target\payload'
-          New-Item -ItemType Directory "$payload\x64", "$payload\arm64" | Out-Null
-          Copy-Item target\release\batteryhub-taskbar.exe "$payload\x64"
-          Copy-Item target\aarch64-pc-windows-msvc\release\batteryhub-taskbar.exe "$payload\arm64"
-          $env:BH_PAYLOAD_DIR = $payload
+          $env:BH_PAYLOAD_DIR = Join-Path $PWD 'target\release'
           cargo test --release --locked --manifest-path installer/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path installer/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:BH_PAYLOAD_DIR = Join-Path $PWD 'target\aarch64-pc-windows-msvc\release'
+          cargo build --release --locked --manifest-path installer/Cargo.toml --target aarch64-pc-windows-msvc
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: BatteryHub-Taskbar-Setup
-          path: installer/target/release/BatteryHub-Taskbar-Setup.exe
+          path: |
+            installer/target/release/BatteryHub-Taskbar-Setup.exe
+            installer/target/aarch64-pc-windows-msvc/release/BatteryHub-Taskbar-Setup.exe

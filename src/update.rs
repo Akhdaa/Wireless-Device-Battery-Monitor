@@ -25,6 +25,17 @@ use windows::core::{HSTRING, PCWSTR};
 pub const REPO: &str = "ferloom/Wireless-Device-Battery-Monitor";
 /// Prefix of the setup file in a release ("BatteryHub-Taskbar-Setup-v1.1.exe").
 const SETUP_PREFIX: &str = "BatteryHub-Taskbar-Setup-";
+/// End of this build's setup: the ARM64 program updates itself with the ARM64 setup
+/// ("...-v1.1-arm64.exe"), the x64 one with the plain one, and neither takes the other's.
+const SETUP_SUFFIX: &str = if cfg!(target_arch = "aarch64") { "-arm64.exe" } else { ".exe" };
+
+/// The version in the name of a setup for this processor ("BatteryHub-Taskbar-Setup-v2.9.exe").
+fn setup_version(name: &str) -> Option<&str> {
+    let version = name.strip_prefix(SETUP_PREFIX)?.strip_prefix('v')?.strip_suffix(SETUP_SUFFIX)?;
+    let parts = version.split('.');
+    (parts.clone().count() <= 4 && parts.clone().all(|part| part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()))
+        .then_some(version)
+}
 /// Largest download accepted (the setup is about 1 MB).
 const MAX_BODY: usize = 64 * 1024 * 1024;
 /// Public key (X || Y, 64 bytes, hex) of the release-signing key, set at build time from
@@ -83,12 +94,7 @@ fn latest_release_with(mut fetch: impl FnMut(&str) -> Result<HttpBody, String>) 
 }
 
 fn release_from_sums(sums: &str, sums_url: &str) -> Option<Release> {
-    let mut setups = sums.lines().filter_map(checksum_entry).filter_map(|(_, name)| {
-        let version = name.strip_prefix(SETUP_PREFIX)?.strip_prefix('v')?.strip_suffix(".exe")?;
-        let parts = version.split('.');
-        (parts.clone().count() <= 4 && parts.clone().all(|part| part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()))
-            .then_some((name, version))
-    });
+    let mut setups = sums.lines().filter_map(checksum_entry).filter_map(|(_, name)| Some((name, setup_version(name)?)));
     let (setup_name, version) = setups.next()?;
     if setups.next().is_some() || expected_hash(sums, setup_name).is_none() {
         return None;
@@ -185,7 +191,7 @@ fn parse_release(json: &str) -> Option<Release> {
         .filter(|u| u.starts_with(&format!("https://github.com/{REPO}/releases/")) && https_target(u).is_ok())
         .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/latest"));
     let urls: Vec<String> = json_strings(json, "browser_download_url").into_iter().filter(|u| is_release_asset(u)).collect();
-    let setup_url = urls.iter().find(|u| file_name(u).starts_with(SETUP_PREFIX) && u.ends_with(".exe"))?.clone();
+    let setup_url = urls.iter().find(|u| setup_version(file_name(u)).is_some())?.clone();
     let sums_url = urls.iter().find(|u| file_name(u) == "SHA256SUMS.txt").cloned();
     let sig_url = urls.iter().find(|u| file_name(u) == "SHA256SUMS.txt.sig").cloned();
     let prerelease = json.contains("\"prerelease\": true") || json.contains("\"prerelease\":true");
@@ -682,6 +688,23 @@ mod tests {
             });
             assert!(result.is_err(), "{first_redirect:?}");
         }
+    }
+
+    #[test]
+    fn each_processor_takes_only_its_own_setup() {
+        let hash = "a".repeat(64);
+        let sums = format!("{hash}  BatteryHub-Taskbar-Setup-v2.9.exe\n{hash}  BatteryHub-Taskbar-Setup-v2.9-arm64.exe\n");
+        let url = format!("https://github.com/{REPO}/releases/download/v2.9/SHA256SUMS.txt");
+        let r = release_from_sums(&sums, &url).unwrap();
+        let own = if cfg!(target_arch = "aarch64") { "BatteryHub-Taskbar-Setup-v2.9-arm64.exe" } else { "BatteryHub-Taskbar-Setup-v2.9.exe" };
+        assert_eq!((r.setup_name.as_str(), r.version.as_str()), (own, "2.9"));
+        let json = |names: &[&str]| {
+            let urls: Vec<String> = names.iter().map(|n| format!(r#""browser_download_url":"https://github.com/{REPO}/releases/download/v2.9/{n}""#)).collect();
+            format!(r#"{{"tag_name":"v2.9",{}}}"#, urls.join(","))
+        };
+        assert_eq!(parse_release(&json(&["BatteryHub-Taskbar-Setup-v2.9-arm64.exe", "BatteryHub-Taskbar-Setup-v2.9.exe"])).unwrap().setup_name, own);
+        let other = if cfg!(target_arch = "aarch64") { "BatteryHub-Taskbar-Setup-v2.9.exe" } else { "BatteryHub-Taskbar-Setup-v2.9-arm64.exe" };
+        assert!(parse_release(&json(&[other])).is_none());
     }
 
     #[test]

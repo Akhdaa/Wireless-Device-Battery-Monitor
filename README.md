@@ -53,10 +53,10 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 
 ## Download
 
-Get **`BatteryHub-Taskbar-Setup-v2.9.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
+Get **`BatteryHub-Taskbar-Setup-v2.9.exe`** (or the ARM64 one, see below) from the [**latest release**](../../releases/latest), run it and click **Install**.
 
 - No administrator rights needed (per-user install).
-- **x64 and Windows on ARM (ARM64):** one setup holds both programs and installs the one for your processor (also when you run it on Windows ARM, where the setup itself runs emulated). The ARM64 program is built from the same source but has **not been tested on ARM hardware yet**. The CPU temperature (PawnIO, x86 registers) is not available on ARM; the other sensors and all devices are.
+- **Which file?** Normal PCs (Intel / AMD, x64): `BatteryHub-Taskbar-Setup-v2.9.exe`. Windows on ARM (Snapdragon and the like; *Settings → System → About → System type* says "ARM-based"): `BatteryHub-Taskbar-Setup-v2.9-arm64.exe`. Updates and *Install another version...* fetch the file of the same kind. The ARM64 build is made from the same source but has **not been tested on ARM hardware yet**; the CPU temperature (PawnIO, x86 registers) is not available on ARM, the other sensors and devices are.
 - Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
 - It does not interfere with the original C++ BatteryHub if you have that installed too.
 - Windows may show a SmartScreen warning because the file is not code-signed: *More info* → *Run anyway*.
@@ -776,13 +776,13 @@ Devices that were requested but cannot be supported for now, and why. Most of th
 
 ## Building from source
 
-Requirements: Rust 1.99 or newer (stable, MSVC toolchain; the crates use the 2024 edition) and Visual Studio Build Tools with the Windows SDK (`rc.exe` embeds the icon). The setup embeds the x64 and the ARM64 program, so `rustup target add aarch64-pc-windows-msvc` and the Visual Studio component *MSVC ARM64/ARM64EC build tools* are needed too.
+Requirements: Rust 1.99 or newer (stable, MSVC toolchain; the crates use the 2024 edition) and Visual Studio Build Tools with the Windows SDK (`rc.exe` embeds the icon). The ARM64 setup needs `rustup target add aarch64-pc-windows-msvc` and the Visual Studio component *MSVC ARM64/ARM64EC build tools* are needed too.
 
 ```powershell
 .\build-release.ps1
 ```
 
-This builds the program for x64 and ARM64, then the setup with the program embedded (`installer/`, `BH_PAYLOAD_DIR`), and writes `release\BatteryHub-Taskbar-Setup-v2.1.1.exe` and `SHA256SUMS.txt`. The version comes from the `VERSION` file (up to four parts, e.g. `1.0.1.1`).
+This builds the program and then a setup with that program embedded (`installer/`, `BH_PAYLOAD_DIR`), for x64 and for ARM64 (native `aarch64-pc-windows-msvc`), and writes `release\BatteryHub-Taskbar-Setup-v2.1.1.exe`, `...-v2.1.1-arm64.exe` and `SHA256SUMS.txt`. The version comes from the `VERSION` file (up to four parts, e.g. `1.0.1.1`).
 
 | Path | Contents |
 |---|---|
