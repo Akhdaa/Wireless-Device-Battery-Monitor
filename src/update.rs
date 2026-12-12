@@ -708,6 +708,37 @@ mod tests {
     }
 
     #[test]
+    fn one_checksum_file_for_all_platforms_never_selects_a_foreign_setup() {
+        let hash = |c: char| c.to_string().repeat(64);
+        let names = [
+            "BatteryHub-Taskbar-Setup-v2.9.exe",
+            "BatteryHub-Taskbar-Setup-v2.9-arm64.exe",
+            "BatteryHub-Taskbar-Setup-v2.9-x64.exe",
+            "BatteryHub-Taskbar-Setup-v2.9-macos.dmg",
+            "BatteryHub-Taskbar-Setup-v2.9-linux.tar.gz",
+            "BatteryHub-Taskbar-Setup-v2.9-macos.exe",
+            "BatteryHub-Taskbar-Setup-v2.9-arm64.exe.sig",
+            "Other-v2.9.exe",
+        ];
+        let sums = names.iter().zip("abcdefgh".chars()).map(|(n, c)| format!("{}  {n}\n", hash(c))).collect::<String>();
+        let url = format!("https://github.com/{REPO}/releases/download/v2.9/SHA256SUMS.txt");
+        let own = if cfg!(target_arch = "aarch64") { names[1] } else { names[0] };
+        let r = release_from_sums(&sums, &url).unwrap();
+        assert_eq!(r.setup_name, own);
+        assert_eq!(expected_hash(&sums, &r.setup_name), Some(hash(if cfg!(target_arch = "aarch64") { 'b' } else { 'a' })));
+        // Without this processor's file nothing is chosen, however many others there are.
+        let without: String = sums.lines().filter(|l| !l.ends_with(own)).map(|l| format!("{l}\n")).collect();
+        assert!(release_from_sums(&without, &url).is_none());
+        // The same through the release's asset list (the version list and the update check).
+        let json = |skip: &str| {
+            let urls: Vec<String> = names.iter().filter(|n| **n != skip).map(|n| format!(r#""browser_download_url":"https://github.com/{REPO}/releases/download/v2.9/{n}""#)).collect();
+            format!(r#"{{"tag_name":"v2.9",{}}}"#, urls.join(","))
+        };
+        assert_eq!(parse_release(&json("")).unwrap().setup_name, own);
+        assert!(parse_release(&json(own)).is_none());
+    }
+
+    #[test]
     fn release_without_a_setup_is_rejected() {
         assert!(parse_release(r#"{"tag_name": "v2.0", "assets": []}"#).is_none());
     }
