@@ -14,7 +14,10 @@ use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid;
 use crate::util::{guess_kind, sleep_ms};
 
+mod known_kinds;
 mod phone_link;
+
+use known_kinds::correct_known_kind;
 
 /// Bluetooth address from a main device node id ("BTHENUM\DEV_6CFBED129847\...").
 fn bt_address(inst: &str) -> Option<u64> {
@@ -48,24 +51,6 @@ fn kind_from_category(c: &str) -> DeviceKind {
         DeviceKind::Headset
     } else {
         DeviceKind::Other
-    }
-}
-
-// Some NuPhy keyboards and the VXE X87 (#980) advertise a mouse interface over Bluetooth.
-fn correct_known_kind(name: &str, detected: DeviceKind) -> DeviceKind {
-    let name = name.trim().to_ascii_lowercase();
-    let branded = name.strip_prefix("nuphy ");
-    let matches_model = |name: &str, model: &str| {
-        name == model || name.strip_prefix(model).is_some_and(|suffix| suffix.starts_with(' ') || suffix.starts_with('-'))
-    };
-    if matches_model(branded.unwrap_or(&name), "node 75")
-        || matches_model(&name, "x87")
-        || branded.is_some_and(|n| ["air60", "air75", "air96", "halo65", "halo75", "halo96", "field75", "gem80", "kick75"]
-            .iter().any(|model| matches_model(n, model)))
-    {
-        DeviceKind::Keyboard
-    } else {
-        detected
     }
 }
 
@@ -406,22 +391,6 @@ mod tests {
         assert!(!is_duplicate(&bt, &[row("razer:0290", false)]));
         assert!(is_duplicate(&bt, &[row("bt:{1}", false)])); // our own entry
         assert!(!is_duplicate(&bt, &[row("bt:{2}", true)])); // another device of the same model
-    }
-
-    #[test]
-    fn nuphy_keyboards_override_incorrect_bluetooth_kind() {
-        for name in ["X87-5.0-BT1", "Node 75 LP-2", "Node 75 LP-1", "NuPhy Node 75", "NUPHY Air75 V3", "NuPhy Halo75 V2", "NuPhy Field75", "NuPhy Gem80", "NuPhy Kick75"] {
-            assert_eq!(correct_known_kind(name, DeviceKind::Mouse), DeviceKind::Keyboard);
-            assert_eq!(correct_known_kind(name, DeviceKind::Other), DeviceKind::Keyboard);
-        }
-    }
-
-    #[test]
-    fn unrelated_devices_keep_their_kind() {
-        for name in ["NuPhy Mouse", "NuPhy unknown", "Node 750", "Logitech Mouse", "Air75"] {
-            assert_eq!(correct_known_kind(name, DeviceKind::Mouse), DeviceKind::Mouse);
-        }
-        assert_eq!(correct_known_kind("Other keyboard", DeviceKind::Keyboard), DeviceKind::Keyboard);
     }
 
     #[test]
