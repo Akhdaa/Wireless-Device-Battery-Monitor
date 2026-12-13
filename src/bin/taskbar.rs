@@ -2622,6 +2622,9 @@ impl App {
     fn widget_items(&self, items: &[Item], hidden: &HashSet<String>) -> Vec<Item> {
         let off = self.split_off();
         let mut list: Vec<Item> = items.iter().filter(|it| it.dev.is_none() || (!hidden.contains(&it.key) && !off.contains(&it.key))).cloned().collect();
+        // The hit ranges count the devices of this widget (visible_at): not those with their own widget.
+        let apart: Vec<usize> = items.iter().filter(|it| off.contains(&it.key)).filter_map(|it| it.vis).collect();
+        renumber_without(&mut list, &apart);
         if off.is_empty() && self.loaded && !self.hide_empty && list.iter().all(|it| it.dev.is_none() && it.key != NONE_KEY) {
             list.insert(0, Item { key: NONE_KEY.into(), dev: None, vis: None, f: 1.0, p: 1.0 });
         }
@@ -11856,6 +11859,13 @@ fn arrange(at: i32, w: i32, was: &[(i32, i32)], others: &[(i32, i32)], blocks: &
     (slot, x)
 }
 
+/// The devices numbered `apart` are not on this widget: the others close up their numbers.
+fn renumber_without(list: &mut [Item], apart: &[usize]) {
+    for it in list {
+        it.vis = it.vis.map(|v| v - apart.iter().filter(|&&a| a < v).count());
+    }
+}
+
 /// A widget put by hand at `gone` (left, right) leaves: the ones touching it on its left, and those
 /// touching them, slide right to close its place. Returns (index in `others`, new left).
 fn close_after_leaving(gone: (i32, i32), others: &[(i32, i32)], snap: i32) -> Vec<(usize, i32)> {
@@ -13045,6 +13055,17 @@ mod tests {
                 w = placed.into_iter().zip(&new).map(|(x, n)| (x, n.1)).collect();
             }
         }
+    }
+
+    /// With a device on a widget of its own, the one left on this widget is its number 0 (the card
+    /// and the highlight look it up that way), not the second of all.
+    #[test]
+    fn the_device_left_on_the_widget_is_number_zero() {
+        use super::{Item, renumber_without};
+        let item = |vis| Item { key: String::new(), dev: None, vis, f: 1.0, p: 1.0 };
+        let mut list = vec![item(Some(1)), item(None), item(Some(2))];
+        renumber_without(&mut list, &[0]);
+        assert_eq!(list.iter().map(|i| i.vis).collect::<Vec<_>>(), vec![Some(0), None, Some(1)]);
     }
 
     /// The widget next to the clock leaves: the one that stood against it, and those against that
