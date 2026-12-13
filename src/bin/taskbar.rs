@@ -7714,7 +7714,10 @@ impl App {
             }
             if check_alerts {
                 let prefs = settings::battery_alerts(SETTINGS_KEY, &s.key);
-                if self.low_battery.check(&s, prefs) && !self.low_queue.contains(&s.key) {
+                // A first reading of 0 % (a headset before its first report) is no warning: it must
+                // be seen twice.
+                let unsure = s.percent == 0 && self.devices.get(&s.key).is_none_or(|t| t.status.percent != 0);
+                if !unsure && self.low_battery.check(&s, prefs) && !self.low_queue.contains(&s.key) {
                     self.low_queue.push_back(s.key.clone());
                 }
                 if self.voice_enabled && self.voice_alerts.observe(&s).is_some() {
@@ -8218,8 +8221,7 @@ impl App {
     /// Shows a Windows notification (a balloon of a temporary notification-area icon, which
     /// Windows 10 / 11 show as a toast). The icon is removed when the notification is gone.
     fn notify_low(&mut self, name: &str, level: i32) -> bool {
-        let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
-        let Some(icon) = ui::number_icon(&level.to_string(), ui::low_color(self.light), level, size, self.light) else { return false };
+        let Some(icon) = app_icon() else { return false };
         let mut d = self.notification_data();
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
         d.uCallbackMessage = WM_TRAY;
@@ -8271,7 +8273,9 @@ impl App {
     /// In the evening: says once which device to charge before bed, at a moment when the user is
     /// at the computer and neither playing nor watching.
     fn bedtime_step(&mut self) {
-        if !bedtime_on() || self.notify_icon.is_some() {
+        // Not in the first seconds: the widget comes first.
+        static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        if !bedtime_on() || self.notify_icon.is_some() || STARTED.elapsed() < std::time::Duration::from_secs(20) {
             return;
         }
         let hour = batteryhub::dashboard::local(batteryhub::history::now_secs()).hour as u32;
@@ -8293,7 +8297,7 @@ impl App {
         }
         self.bedtime_alerts.reminded(&key);
         let title = trf("Charge {name} before bed", &[("name", &name)]);
-        self.notify_info(percent, &title, &trf("{percent}% left.", &[("percent", &percent.to_string())]));
+        self.notify_info(&title, &trf("{percent}% left.", &[("percent", &percent.to_string())]));
     }
 
     /// The evening reminder as it looks, now, about the device with the lowest level.
@@ -8310,18 +8314,17 @@ impl App {
         };
         self.end_notify();
         let title = trf("Charge {name} before bed", &[("name", &name)]);
-        self.notify_info(percent, &title, &trf("{percent}% left.", &[("percent", &percent.to_string())]));
+        self.notify_info(&title, &trf("{percent}% left.", &[("percent", &percent.to_string())]));
     }
 
     /// The same kind of notification for a device that has finished charging.
     fn notify_charged(&mut self, name: &str) {
-        self.notify_info(100, &trf("{name} is fully charged", &[("name", name)]), &tr("You can unplug it."));
+        self.notify_info(&trf("{name} is fully charged", &[("name", name)]), &tr("You can unplug it."));
     }
 
-    /// A notification with the level as its icon.
-    fn notify_info(&mut self, level: i32, title: &str, text: &str) {
-        let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
-        let Some(icon) = ui::number_icon(&level.to_string(), ui::low_color(self.light), level, size, self.light) else { return };
+    /// A notification with BatteryHub's icon.
+    fn notify_info(&mut self, title: &str, text: &str) {
+        let Some(icon) = app_icon() else { return };
         let mut d = self.notification_data();
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
         d.uCallbackMessage = WM_TRAY;
@@ -8330,6 +8333,7 @@ impl App {
         ui::fill_wide(&mut d.szTip, title);
         ui::fill_wide(&mut d.szInfoTitle, title);
         ui::fill_wide(&mut d.szInfo, text);
+        dbg_log(&format!("notification: {title}"));
         unsafe {
             if !Shell_NotifyIconW(NIM_ADD, &d).as_bool() {
                 let _ = DestroyIcon(icon);
@@ -8342,12 +8346,7 @@ impl App {
 
     /// Shows the first overflow hint and remembers it after Windows accepts the notification.
     fn notify_overflow(&mut self, title: &str, text: &str) {
-        let size = unsafe { windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem()) };
-        let icon = unsafe {
-            let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let Ok(h) = LoadImageW(Some(hinst.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) else { return };
-            HICON(h.0)
-        };
+        let Some(icon) = app_icon() else { return };
         self.end_notify();
         let mut d = self.notification_data();
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_INFO;
@@ -9050,6 +9049,15 @@ fn playing_or_watching() -> (bool, bool) {
     let mut state = 0u32;
     let asked = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some((&mut state as *mut u32).cast()), size_of::<u32>() as u32) };
     (playing, !playing && asked.is_ok() && state & ES_DISPLAY_REQUIRED.0 != 0)
+}
+
+/// BatteryHub's own icon for a notification (the level in it would say nothing more than the text).
+fn app_icon() -> Option<HICON> {
+    unsafe {
+        let size = windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSMICON, windows::Win32::UI::HiDpi::GetDpiForSystem());
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        LoadImageW(Some(hinst.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok().map(|h| HICON(h.0))
+    }
 }
 
 /// A good moment for a reminder: someone at the keyboard or mouse in the last five minutes, and
