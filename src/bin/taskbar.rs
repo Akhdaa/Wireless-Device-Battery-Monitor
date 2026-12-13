@@ -4023,8 +4023,13 @@ impl App {
             return list.clone();
         }
         let look = self.main_look();
-        let list: Vec<i32> = self
-            .order
+        // Every device known, also those not connected for long (the order lists the present ones).
+        let mut keys: Vec<String> = self.order.clone();
+        keys.extend(settings::known(SETTINGS_KEY).into_iter().map(|k| k.0));
+        keys.extend(self.split_home.clone());
+        keys.sort();
+        keys.dedup();
+        let list: Vec<i32> = keys
             .iter()
             .filter(|k| !self.on_a_widget(k))
             .filter_map(|k| {
