@@ -2767,6 +2767,9 @@ impl App {
             if !gone && bars.contains(&bar) && (strip_on(bar, strip, child(bar)) || (strip_on(bar, strip, true) && slid_away(bar))) {
                 self.sensor_strips.push((bar, strip));
             } else {
+                if gone && bars.contains(&bar) {
+                    self.close_up_after(bar, strip);
+                }
                 self.drop_sensor_strip(strip);
             }
         }
@@ -2806,6 +2809,34 @@ impl App {
         for (bar, strip) in self.sensor_strips.clone() {
             self.place_widget(bar, strip);
         }
+    }
+
+    /// A device's own widget, put by hand, is about to go: those that stood against it slide over
+    /// its place (saved, as when moved by hand).
+    fn close_up_after(&mut self, bar: HWND, gone: HWND) {
+        if self.layout_of(gone).side != SIDE_FREE {
+            return;
+        }
+        let Some((left, _, right, _)) = self.widget_rect(bar, gone) else { return };
+        let (br, end) = self.bar_span(bar);
+        let mut end = POINT { x: end, y: br.top };
+        unsafe {
+            let _ = ScreenToClient(bar, &mut end);
+        }
+        let s = self.view(gone).map_or(1.0, |v| v.scale);
+        let mates: Vec<(HWND, i32, i32)> = self
+            .sensor_strips
+            .iter()
+            .filter(|m| m.0 == bar && m.1 != gone && self.layout_of(m.1).side == SIDE_FREE)
+            .filter_map(|m| self.widget_rect(bar, m.1).map(|r| (m.1, r.0, r.2 - r.0)))
+            .collect();
+        let spans: Vec<(i32, i32)> = mates.iter().map(|m| (m.1, m.2)).collect();
+        for (i, x) in close_after_leaving((left, right), &spans, (SNAP * s) as i32) {
+            let (h, _, w) = mates[i];
+            let free_x = hand_free_x(x, w, end.x, s);
+            self.note_layout(h, true, |l| (l.side, l.free_x, l.dock) = (SIDE_FREE, free_x, 0));
+        }
+        self.last_place = Default::default();
     }
 
     fn drop_sensor_strip(&mut self, strip: HWND) {
@@ -11825,6 +11856,23 @@ fn arrange(at: i32, w: i32, was: &[(i32, i32)], others: &[(i32, i32)], blocks: &
     (slot, x)
 }
 
+/// A widget put by hand at `gone` (left, right) leaves: the ones touching it on its left, and those
+/// touching them, slide right to close its place. Returns (index in `others`, new left).
+fn close_after_leaving(gone: (i32, i32), others: &[(i32, i32)], snap: i32) -> Vec<(usize, i32)> {
+    let mut chain: Vec<usize> = Vec::new();
+    let mut edge = gone.0;
+    while let Some(i) = (0..others.len()).filter(|i| !chain.contains(i)).find(|&i| others[i].0 < edge && (edge - (others[i].0 + others[i].1)).abs() <= snap) {
+        chain.push(i);
+        edge = others[i].0;
+    }
+    let Some(&first) = chain.first() else { return Vec::new() };
+    let delta = gone.1 - (others[first].0 + others[first].1);
+    if delta <= 0 {
+        return Vec::new();
+    }
+    chain.into_iter().map(|i| (i, others[i].0 + delta)).collect()
+}
+
 /// Moves the widgets of `order` (left to right) no further than needed, so that none overlaps the
 /// one before it and all are between `from` and `to`.
 fn line_up(order: &[usize], items: &[(i32, i32)], x: &mut [i32], from: i32, to: i32) {
@@ -12997,6 +13045,18 @@ mod tests {
                 w = placed.into_iter().zip(&new).map(|(x, n)| (x, n.1)).collect();
             }
         }
+    }
+
+    /// The widget next to the clock leaves: the one that stood against it, and those against that
+    /// one, slide over its place; a widget standing apart stays.
+    #[test]
+    fn a_leaving_widget_is_closed_over() {
+        use super::close_after_leaving;
+        // 44 wide each: [100..144][144..188][190..234] (gone) [300..344] apart
+        let others = [(100, 44), (144, 44), (300, 44)];
+        assert_eq!(close_after_leaving((190, 234), &others, 10), vec![(1, 190), (0, 146)]);
+        assert_eq!(close_after_leaving((400, 444), &others, 10), Vec::new()); // nothing touches it
+        assert_eq!(close_after_leaving((344, 388), &others, 10), vec![(2, 344)]); // touches only the last
     }
 
     /// A hand trembling by 2 px, wherever it is, does not send the others to and fro.
