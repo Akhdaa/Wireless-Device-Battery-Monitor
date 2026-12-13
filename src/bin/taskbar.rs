@@ -3994,7 +3994,7 @@ impl App {
         let widgets = std::iter::once(self.strip).filter(|_| bar == self.taskbar).chain(self.sensor_strips.iter().filter(|m| m.0 == bar && self.device_strips.contains_key(&(m.1.0 as isize))).map(|m| m.1));
         for h in widgets {
             let (Some(v), lay) = (self.view(h), self.saved_layout_of(h)) else { continue };
-            if v.size.cx <= 1 || lay.side != SIDE_FREE || lay.free_x >= 0 {
+            if v.size.cx <= 1 || lay.side != SIDE_FREE {
                 continue;
             }
             if h == strip {
@@ -4014,7 +4014,7 @@ impl App {
             || self.views.values().any(|v| v.presence.contains_key(key) || v.shown.iter().any(|s| s.0 == key))
     }
 
-    /// The `free_x` the devices that are away had on `bar` (the saved ones), when put against the clock.
+    /// The `free_x` the devices that are away had on `bar` (the saved ones), when put by hand.
     fn ghost_free_xs(&self, bar: HWND) -> Vec<i32> {
         let at = bar.0 as isize;
         if let Some((when, list)) = self.ghosts.borrow().get(&at)
@@ -4033,7 +4033,7 @@ impl App {
                 }
                 load_layout_at(&format!("{}\\dev-{}", self.sensor_key(bar), k.replace('\\', "_")), &look)
             })
-            .filter(|l| l.side == SIDE_FREE && l.free_x < 0)
+            .filter(|l| l.side == SIDE_FREE)
             .map(|l| l.free_x)
             .collect();
         self.ghosts.borrow_mut().insert(at, (Instant::now(), list.clone()));
@@ -4081,7 +4081,7 @@ impl App {
     /// slides into the place of a device that is away (the saved places stay as they were).
     fn layout_of(&self, strip: HWND) -> Layout {
         let mut lay = self.saved_layout_of(strip);
-        if lay.side == SIDE_FREE && lay.free_x < 0 && (strip == self.strip || self.device_strips.contains_key(&(strip.0 as isize))) {
+        if lay.side == SIDE_FREE && (strip == self.strip || self.device_strips.contains_key(&(strip.0 as isize))) {
             lay.free_x = self.closed_free_x_of(strip, lay.free_x);
         }
         lay
@@ -11900,22 +11900,24 @@ fn renumber_without(list: &mut [Item], apart: &[usize]) {
     }
 }
 
-/// Device widgets put against the clock by hand (`present`: free_x below 0 and width, unscaled),
-/// where one that stood against them is away (`ghosts`: its free_x): they slide into its place, and
-/// those touching them with them. The free_x of `present[me]`.
+/// Device widgets put by hand (`present`: free_x and width, unscaled), where one that stood against
+/// them is away (`ghosts`: its free_x): they slide into its place, and those touching them with
+/// them. A widget is held by the end of the taskbar it is nearer to: a negative free_x counts from
+/// the clock (-1 - px), the others from the left end. The free_x of `present[me]`.
 fn closed_free_x(me: usize, present: &[(i32, i32)], ghosts: &[i32], snap: i32) -> i32 {
-    let dist = |f: i32| -1 - f;
-    let mut order: Vec<usize> = (0..present.len()).collect();
+    let right = present[me].0 < 0;
+    let dist = |f: i32| if right { -1 - f } else { f };
+    let mut order: Vec<usize> = (0..present.len()).filter(|&i| (present[i].0 < 0) == right).collect();
     order.sort_by_key(|&i| dist(present[i].0));
     let (mut shift, mut prev_end) = (0, None::<i32>);
     for i in order {
         let (f, w) = present[i];
         let d = dist(f);
         if !prev_end.is_some_and(|e| (d - e).abs() <= snap) {
-            shift = ghosts.iter().map(|&g| dist(g)).filter(|&g| g < d && d - g <= w + snap).map(|g| d - g).min().unwrap_or(0);
+            shift = ghosts.iter().filter(|&&g| (g < 0) == right).map(|&g| dist(g)).filter(|&g| g < d && d - g <= w + snap).map(|g| d - g).min().unwrap_or(0);
         }
         if i == me {
-            return f + shift;
+            return if right { f + shift } else { f - shift };
         }
         prev_end = Some(d + w);
     }
@@ -13117,6 +13119,11 @@ mod tests {
         assert_eq!((closed_free_x(0, &two, &[-1], 10), closed_free_x(1, &two, &[-1], 10)), (-1, -45));
         assert_eq!(closed_free_x(0, &[(-200, 44)], &[-1], 10), -200);
         assert_eq!(closed_free_x(0, &[(-45, 44)], &[], 10), -45);
+        // Held by the left end: the ones further from it slide towards it; the right ones are not mixed in.
+        let left = [(44, 44), (88, 44)];
+        assert_eq!((closed_free_x(0, &left, &[0], 10), closed_free_x(1, &left, &[0], 10)), (0, 44));
+        assert_eq!(closed_free_x(0, &[(44, 44), (-45, 44)], &[0], 10), 0);
+        assert_eq!(closed_free_x(1, &[(44, 44), (-45, 44)], &[0], 10), -45);
     }
 
     /// A hand trembling by 2 px, wherever it is, does not send the others to and fro.
