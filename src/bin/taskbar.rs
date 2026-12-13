@@ -841,6 +841,8 @@ struct App {
     sensor_strips: Vec<(HWND, HWND)>,
     /// Their places (registry key -> layout), read once.
     sensor_lays: RefCell<HashMap<String, Layout>>,
+    /// The places of the devices that are away, per taskbar, and when they were read (`ghost_free_xs`).
+    ghosts: RefCell<HashMap<isize, (Instant, Vec<i32>)>>,
     /// The device each of the other `sensor_strips` shows ("Each device as its own widget").
     device_strips: HashMap<isize, String>,
     split_devices: bool,
@@ -2770,9 +2772,6 @@ impl App {
             if !gone && bars.contains(&bar) && (strip_on(bar, strip, child(bar)) || (strip_on(bar, strip, true) && slid_away(bar))) {
                 self.sensor_strips.push((bar, strip));
             } else {
-                if gone && bars.contains(&bar) {
-                    self.close_up_after(bar, strip);
-                }
                 self.drop_sensor_strip(strip);
             }
         }
@@ -2812,34 +2811,6 @@ impl App {
         for (bar, strip) in self.sensor_strips.clone() {
             self.place_widget(bar, strip);
         }
-    }
-
-    /// A device's own widget, put by hand, is about to go: those that stood against it slide over
-    /// its place (saved, as when moved by hand).
-    fn close_up_after(&mut self, bar: HWND, gone: HWND) {
-        if self.layout_of(gone).side != SIDE_FREE {
-            return;
-        }
-        let Some((left, _, right, _)) = self.widget_rect(bar, gone) else { return };
-        let (br, end) = self.bar_span(bar);
-        let mut end = POINT { x: end, y: br.top };
-        unsafe {
-            let _ = ScreenToClient(bar, &mut end);
-        }
-        let s = self.view(gone).map_or(1.0, |v| v.scale);
-        let mates: Vec<(HWND, i32, i32)> = self
-            .sensor_strips
-            .iter()
-            .filter(|m| m.0 == bar && m.1 != gone && self.layout_of(m.1).side == SIDE_FREE)
-            .filter_map(|m| self.widget_rect(bar, m.1).map(|r| (m.1, r.0, r.2 - r.0)))
-            .collect();
-        let spans: Vec<(i32, i32)> = mates.iter().map(|m| (m.1, m.2)).collect();
-        for (i, x) in close_after_leaving((left, right), &spans, (SNAP * s) as i32) {
-            let (h, _, w) = mates[i];
-            let free_x = hand_free_x(x, w, end.x, s);
-            self.note_layout(h, true, |l| (l.side, l.free_x, l.dock) = (SIDE_FREE, free_x, 0));
-        }
-        self.last_place = Default::default();
     }
 
     fn drop_sensor_strip(&mut self, strip: HWND) {
@@ -4015,6 +3986,60 @@ impl App {
     }
 
     /// Registry key of the place of the sensor widget `strip`.
+    /// The `free_x` of the device widget `strip` with the places of the devices that are away closed.
+    fn closed_free_x_of(&self, strip: HWND, own: i32) -> i32 {
+        let bar = self.bar_of(strip);
+        let mut present: Vec<(i32, i32)> = Vec::new();
+        let mut me = None;
+        let widgets = std::iter::once(self.strip).filter(|_| bar == self.taskbar).chain(self.sensor_strips.iter().filter(|m| m.0 == bar && self.device_strips.contains_key(&(m.1.0 as isize))).map(|m| m.1));
+        for h in widgets {
+            let (Some(v), lay) = (self.view(h), self.saved_layout_of(h)) else { continue };
+            if v.size.cx <= 1 || lay.side != SIDE_FREE || lay.free_x >= 0 {
+                continue;
+            }
+            if h == strip {
+                me = Some(present.len());
+            }
+            present.push((lay.free_x, (v.size.cx as f32 / v.scale.max(0.1)).round() as i32));
+        }
+        let Some(me) = me else { return own };
+        closed_free_x(me, &present, &self.ghost_free_xs(bar), SNAP as i32)
+    }
+
+    /// Whether the device `key` is on a widget now, also while it pops out.
+    fn on_a_widget(&self, key: &str) -> bool {
+        self.visible().iter().any(|s| s.key == key)
+            || self.presence.contains_key(key)
+            || self.shown.iter().any(|s| s.0 == key)
+            || self.views.values().any(|v| v.presence.contains_key(key) || v.shown.iter().any(|s| s.0 == key))
+    }
+
+    /// The `free_x` the devices that are away had on `bar` (the saved ones), when put against the clock.
+    fn ghost_free_xs(&self, bar: HWND) -> Vec<i32> {
+        let at = bar.0 as isize;
+        if let Some((when, list)) = self.ghosts.borrow().get(&at)
+            && when.elapsed() < SEEN_FRESH
+        {
+            return list.clone();
+        }
+        let look = self.main_look();
+        let list: Vec<i32> = self
+            .order
+            .iter()
+            .filter(|k| !self.on_a_widget(k))
+            .filter_map(|k| {
+                if self.split_home.as_deref() == Some(k.as_str()) && bar == self.taskbar {
+                    return Some(self.main_layout());
+                }
+                load_layout_at(&format!("{}\\dev-{}", self.sensor_key(bar), k.replace('\\', "_")), &look)
+            })
+            .filter(|l| l.side == SIDE_FREE && l.free_x < 0)
+            .map(|l| l.free_x)
+            .collect();
+        self.ghosts.borrow_mut().insert(at, (Instant::now(), list.clone()));
+        list
+    }
+
     fn sensor_strip_key(&self, strip: HWND) -> String {
         let name = match self.sensor_kinds.get(&(strip.0 as isize)) {
             Some(DeviceKind::Cpu) => "cpu",
@@ -4052,8 +4077,17 @@ impl App {
         !self.mirroring && strip != self.strip && self.mirrors.iter().chain(self.parked.iter()).any(|m| m.1 == strip)
     }
 
-    /// Place and order of the widget in `strip`.
+    /// Place and order of the widget in `strip`. A device's widget put against the clock by hand
+    /// slides into the place of a device that is away (the saved places stay as they were).
     fn layout_of(&self, strip: HWND) -> Layout {
+        let mut lay = self.saved_layout_of(strip);
+        if lay.side == SIDE_FREE && lay.free_x < 0 && (strip == self.strip || self.device_strips.contains_key(&(strip.0 as isize))) {
+            lay.free_x = self.closed_free_x_of(strip, lay.free_x);
+        }
+        lay
+    }
+
+    fn saved_layout_of(&self, strip: HWND) -> Layout {
         if self.is_sensor(strip) {
             return self.sensor_strip_layout(strip);
         }
@@ -11866,21 +11900,26 @@ fn renumber_without(list: &mut [Item], apart: &[usize]) {
     }
 }
 
-/// A widget put by hand at `gone` (left, right) leaves: the ones touching it on its left, and those
-/// touching them, slide right to close its place. Returns (index in `others`, new left).
-fn close_after_leaving(gone: (i32, i32), others: &[(i32, i32)], snap: i32) -> Vec<(usize, i32)> {
-    let mut chain: Vec<usize> = Vec::new();
-    let mut edge = gone.0;
-    while let Some(i) = (0..others.len()).filter(|i| !chain.contains(i)).find(|&i| others[i].0 < edge && (edge - (others[i].0 + others[i].1)).abs() <= snap) {
-        chain.push(i);
-        edge = others[i].0;
+/// Device widgets put against the clock by hand (`present`: free_x below 0 and width, unscaled),
+/// where one that stood against them is away (`ghosts`: its free_x): they slide into its place, and
+/// those touching them with them. The free_x of `present[me]`.
+fn closed_free_x(me: usize, present: &[(i32, i32)], ghosts: &[i32], snap: i32) -> i32 {
+    let dist = |f: i32| -1 - f;
+    let mut order: Vec<usize> = (0..present.len()).collect();
+    order.sort_by_key(|&i| dist(present[i].0));
+    let (mut shift, mut prev_end) = (0, None::<i32>);
+    for i in order {
+        let (f, w) = present[i];
+        let d = dist(f);
+        if !prev_end.is_some_and(|e| (d - e).abs() <= snap) {
+            shift = ghosts.iter().map(|&g| dist(g)).filter(|&g| g < d && d - g <= w + snap).map(|g| d - g).min().unwrap_or(0);
+        }
+        if i == me {
+            return f + shift;
+        }
+        prev_end = Some(d + w);
     }
-    let Some(&first) = chain.first() else { return Vec::new() };
-    let delta = gone.1 - (others[first].0 + others[first].1);
-    if delta <= 0 {
-        return Vec::new();
-    }
-    chain.into_iter().map(|i| (i, others[i].0 + delta)).collect()
+    present[me].0
 }
 
 /// Moves the widgets of `order` (left to right) no further than needed, so that none overlaps the
@@ -13068,16 +13107,16 @@ mod tests {
         assert_eq!(list.iter().map(|i| i.vis).collect::<Vec<_>>(), vec![Some(0), None, Some(1)]);
     }
 
-    /// The widget next to the clock leaves: the one that stood against it, and those against that
-    /// one, slide over its place; a widget standing apart stays.
+    /// The device widget by the clock is away: those standing against it slide into its place,
+    /// a widget standing apart stays, and without a device away nothing moves.
     #[test]
-    fn a_leaving_widget_is_closed_over() {
-        use super::close_after_leaving;
-        // 44 wide each: [100..144][144..188][190..234] (gone) [300..344] apart
-        let others = [(100, 44), (144, 44), (300, 44)];
-        assert_eq!(close_after_leaving((190, 234), &others, 10), vec![(1, 190), (0, 146)]);
-        assert_eq!(close_after_leaving((400, 444), &others, 10), Vec::new()); // nothing touches it
-        assert_eq!(close_after_leaving((344, 388), &others, 10), vec![(2, 344)]); // touches only the last
+    fn widgets_close_over_a_device_that_is_away() {
+        use super::closed_free_x;
+        assert_eq!(closed_free_x(0, &[(-45, 44)], &[-1], 10), -1);
+        let two = [(-45, 44), (-89, 44)];
+        assert_eq!((closed_free_x(0, &two, &[-1], 10), closed_free_x(1, &two, &[-1], 10)), (-1, -45));
+        assert_eq!(closed_free_x(0, &[(-200, 44)], &[-1], 10), -200);
+        assert_eq!(closed_free_x(0, &[(-45, 44)], &[], 10), -45);
     }
 
     /// A hand trembling by 2 px, wherever it is, does not send the others to and fro.
