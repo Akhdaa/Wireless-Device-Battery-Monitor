@@ -94,6 +94,7 @@ pub mod hyperx_ngenuity;
 pub mod hyperx_tio;
 pub mod ikbc;
 pub mod incott;
+pub mod io_graphite;
 pub mod jabra;
 pub mod jbl_flip7;
 pub mod jbl_hidv1;

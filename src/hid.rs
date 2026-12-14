@@ -14,7 +14,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid, HidD_GetInputReport,
     HIDP_STATUS_SUCCESS, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, HidP_InitializeReportForID,
-    HidP_Input, HidP_Output, PHIDP_PREPARSED_DATA,
+    HidP_Feature, HidP_Input, HidP_Output, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
@@ -204,6 +204,24 @@ impl HidDev {
             let supported = [(HidP_Input, self.c.in_len()), (HidP_Output, self.c.out_len())]
                 .into_iter()
                 .all(|(kind, len)| HidP_InitializeReportForID(kind, id, data, &mut vec![0; usize::from(len)]) == HIDP_STATUS_SUCCESS);
+            let _ = HidD_FreePreparsedData(data);
+            supported
+        }
+    }
+
+    /// Validates the USB revision and feature report against the opened device's descriptor.
+    pub(crate) fn supports_feature_report(&self, revision: u16, id: u8) -> bool {
+        unsafe {
+            let mut attributes = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
+            if !HidD_GetAttributes(self.h, &mut attributes) || attributes.VersionNumber != revision {
+                return false;
+            }
+            let mut data = PHIDP_PREPARSED_DATA::default();
+            if !HidD_GetPreparsedData(self.h, &mut data) {
+                return false;
+            }
+            let mut report = vec![0; usize::from(self.c.feat_len())];
+            let supported = HidP_InitializeReportForID(HidP_Feature, id, data, &mut report) == HIDP_STATUS_SUCCESS;
             let _ = HidD_FreePreparsedData(data);
             supported
         }
