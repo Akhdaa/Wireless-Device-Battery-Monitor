@@ -532,8 +532,32 @@ fn quick_poll_context(
 fn poll_collections(colls: Vec<HidColl>, ignored: &[(u16, u16)], wanted: impl Fn((u16, u16)) -> bool) -> Vec<HidColl> {
     colls.into_iter().filter(|c| {
         let id = (c.vid, c.pid);
-        wanted(id) && !ignored.contains(&id) && !NEVER_TOUCH.contains(&id)
+        wanted(id) && !ignored.contains(&id) && !NEVER_TOUCH.contains(&id) && asking(id)
     }).collect()
+}
+
+/// Drivers that ask a device on a collection Windows counts as input: every answer resets the idle
+/// timer, so a read every ten seconds keeps the display on and the PC awake (#1244). A driver whose
+/// device answers that way is listed here (see `quiet`).
+pub fn answers_as_input(vid: u16, pid: u16) -> bool {
+    (vid, pid) == (drivers::moondrop::VID, drivers::moondrop::PID)
+}
+
+/// Set while the PC is unattended: see `quiet::InputWatch`.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_quiet() -> bool {
+    QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether this product may be asked now: a device that answers with an input report is left alone
+/// while nobody is at the PC, or its answers would keep it awake.
+fn asking((vid, pid): (u16, u16)) -> bool {
+    !is_quiet() || !answers_as_input(vid, pid)
 }
 
 fn hid_collections(rescan: bool) -> Vec<HidColl> {

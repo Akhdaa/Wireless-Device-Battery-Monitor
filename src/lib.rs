@@ -19,6 +19,7 @@ pub mod history;
 pub mod i18n;
 pub mod install;
 pub mod listen;
+pub mod quiet;
 pub mod rename;
 pub mod report;
 pub mod report_window;
