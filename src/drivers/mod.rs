@@ -176,6 +176,7 @@ pub mod bloody;
 pub mod gwolves;
 pub mod headsets_55;
 pub mod hecate;
+pub mod ml903_nearlink;
 pub mod hid_battery;
 pub mod hitscan;
 pub mod inzone;
