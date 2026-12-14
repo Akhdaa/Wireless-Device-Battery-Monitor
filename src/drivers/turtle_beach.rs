@@ -15,7 +15,7 @@
 //! new session's. Key "250" = 1 while charging. 2287, the PC edition's dock (#921), is asked the same
 //! way; nobody has confirmed it.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
-use crate::hid::{self, HidColl, HidDev};
+use crate::hid::{self, HidColl, HidDev, OpenFailure};
 use crate::util::{Deadline, sleep_ms};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,25 @@ const READS: usize = 30;
 const PRO2: [(u16, bool); 5] = [(0x229B, false), (XBOX_2283, false), (0x2285, false), (PC_DOCK, false), (0x229E, true)];
 const XBOX_2283: u16 = 0x2283;
 const PC_DOCK: u16 = 0x2287;
+
+/// What one read of these headsets told us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reading {
+    Level(i32, bool),
+    /// The collection is there but could not be opened: another program holds it exclusively, as
+    /// Swarm II does. The headset is not asleep, it just cannot be asked right now, so its last level
+    /// stays instead of turning into "asleep" (#1263).
+    InUse,
+    /// Opened and asked, and nothing answered: the headset is off.
+    Silent,
+}
+
+/// Whether a reading that has no level is a headset that is off. A collection another program holds
+/// says nothing about the headset, and the unconfirmed PC dock is listed only once it has answered
+/// (#921, #1263).
+fn shows_asleep(reading: Reading, pid: u16) -> bool {
+    matches!(reading, Reading::Silent) && pid != PC_DOCK
+}
 
 /// One of the app's asks: a 62-byte output report 06 naming the record, with its kind and token.
 fn ask_record(kind: u8, token: [u8; 2], name: &[u8; 4]) -> [u8; 62] {
@@ -69,16 +88,20 @@ fn drain(d: &HidDev) {
     }
 }
 
-fn read(c: &HidColl) -> Option<i32> {
-    let d = HidDev::open(c)?;
+fn read(c: &HidColl) -> Reading {
+    let d = match HidDev::open_checked(c) {
+        Ok(d) => d,
+        Err(OpenFailure::Held) => return Reading::InUse,
+        Err(OpenFailure::Gone) => return Reading::Silent,
+    };
     drain(&d);
     if !send(&d, &ENABLE) {
-        return None;
+        return Reading::Silent;
     }
     sleep_ms(300); // the chip needs a moment
     drain(&d);
     if !send(&d, &GET_GSI) {
-        return None;
+        return Reading::Silent;
     }
     let mut payload = Vec::new();
     for _ in 0..READS {
@@ -89,10 +112,10 @@ fn read(c: &HidColl) -> Option<i32> {
         }
         payload.extend_from_slice(&r[3..3 + (r[1] as usize).min(r.len() - 3)]);
         if let Some(found) = level(&String::from_utf8_lossy(&payload)) {
-            return Some(found);
+            return Reading::Level(found, false);
         }
     }
-    None
+    Reading::Silent
 }
 
 /// "250" of the collected document: 1 while the battery is filling.
@@ -182,24 +205,30 @@ fn ask_via_swarm(d: &HidDev, request: &[u8]) -> Option<(i32, bool)> {
 /// The session ask has been answered before: silence to it then means nobody is there.
 static SESSION_ANSWERS: AtomicBool = AtomicBool::new(false);
 
-fn read_pro2(c: &HidColl) -> Option<(i32, bool)> {
-    let d = HidDev::open(c)?;
+fn read_pro2(c: &HidColl) -> Reading {
+    let d = match HidDev::open_checked(c) {
+        Ok(d) => d,
+        // Another program holding the collection, Swarm II for instance, is no reason to call the
+        // headset asleep (#1263).
+        Err(OpenFailure::Held) => return Reading::InUse,
+        Err(OpenFailure::Gone) => return Reading::Silent,
+    };
     let session = (ask_record(0xC0, [0x4A, 0x01], b"SInf"), 10);
     let mut payload = Vec::new();
     let gsi = (ask_record(0x44, [0x14, 0x04], b"SGSI"), 16);
     let fresh = (ask_record(0x44, [0x11, 0x01], b"SGSI"), 6);
     if c.pid == XBOX_2283
-        && let Some(status) = ask_via_swarm(&d, &gsi.0)
+        && let Some((percent, charging)) = ask_via_swarm(&d, &gsi.0)
     {
-        return Some(status);
+        return Reading::Level(percent, charging);
     }
     for (i, (request, reads)) in [session, gsi, fresh].into_iter().enumerate() {
         if !d.write(&request) {
-            return None;
+            return Reading::Silent;
         }
         if c.pid == XBOX_2283 && i > 0 {
-            if let Some(status) = read_xbox_gsi(&d) {
-                return Some(status);
+            if let Some((percent, charging)) = read_xbox_gsi(&d) {
+                return Reading::Level(percent, charging);
             }
             continue;
         }
@@ -213,12 +242,12 @@ fn read_pro2(c: &HidColl) -> Option<(i32, bool)> {
             let text = String::from_utf8_lossy(&payload);
             if c.pid == XBOX_2283 {
                 if text.contains("\"GSI\"")
-                    && let Some(status) = xbox_gsi(&text)
+                    && let Some((percent, charging)) = xbox_gsi(&text)
                 {
-                    return Some(status);
+                    return Reading::Level(percent, charging);
                 }
             } else if let Some(found) = level(&text) {
-                return Some((found, charging(&text)));
+                return Reading::Level(found, charging(&text));
             }
         }
         // On 2283 Swarm II may also have consumed the session reply.
@@ -226,11 +255,11 @@ fn read_pro2(c: &HidColl) -> Option<(i32, bool)> {
             if !payload.is_empty() {
                 SESSION_ANSWERS.store(true, Ordering::Relaxed);
             } else if SESSION_ANSWERS.load(Ordering::Relaxed) {
-                return None;
+                return Reading::Silent;
             }
         }
     }
-    None
+    Reading::Silent
 }
 
 fn poll_pro2(ctx: &mut PollContext) {
@@ -250,17 +279,24 @@ fn poll_pro2(ctx: &mut PollContext) {
             grace_sec: 300,
             ..Default::default()
         };
-        match read_pro2(&c) {
-            Some((percent, charging)) => {
-                ctx.add(DeviceStatus { percent, charging, ..base }, VID, pid);
-                for (other, _) in PRO2 {
-                    ctx.claim(VID, other);
-                }
-                return;
+        let reading = read_pro2(&c);
+        if let Reading::Level(percent, charging) = reading {
+            ctx.add(DeviceStatus { percent, charging, ..base }, VID, pid);
+            for (other, _) in PRO2 {
+                ctx.claim(VID, other);
             }
-            // The unconfirmed PC dock is listed only once it has answered.
-            None if pid != PC_DOCK => silent = silent.or(Some((DeviceStatus { asleep: true, ..base }, pid))),
-            None => {}
+            return;
+        }
+        // These products are ours whoever holds the collection: nothing else may probe them.
+        if reading == Reading::InUse {
+            for (other, _) in PRO2 {
+                ctx.claim(VID, other);
+            }
+            // The level read last stays: no entry means no "asleep" either (#1263).
+            return;
+        }
+        if shows_asleep(reading, pid) {
+            silent = silent.or(Some((DeviceStatus { asleep: true, ..base }, pid)));
         }
     }
     if let Some((s, pid)) = silent {
@@ -272,20 +308,26 @@ pub fn poll(ctx: &mut PollContext) {
     poll_pro2(ctx);
     let mut first = None;
     let mut found = None;
+    let mut in_use = false;
     for (pid, cable) in MODELS {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
         let colls = ctx.find(VID, pid, |c| c.page() == 0xFF13 && c.usage() == 0x0001 && c.in_len() > 0 && c.out_len() > 0);
         let Some(c) = colls.into_iter().next() else { continue };
-        let level = read(&c);
+        let reading = read(&c);
+        in_use |= reading == Reading::InUse;
         first.get_or_insert((pid, cable, c.clone()));
-        if let Some(level) = level {
+        if let Reading::Level(level, _) = reading {
             found = Some(((pid, cable, c), level));
             break;
         }
     }
     let Some(first) = first else { return };
+    // Another program holds the collection: nothing is added, so the level read before stays (#1263).
+    if found.is_none() && in_use {
+        return;
+    }
     let ((pid, cable, c), percent) = match found {
         Some((model, level)) => (model, Some(level)),
         None => (first, None),
@@ -338,6 +380,16 @@ mod tests {
         assert_eq!(s.via, "2.4 GHz dongle");
         assert_eq!(s.hw, Some((VID, 0x2283)));
         assert!(s.asleep); // No device at the fixture's empty path.
+    }
+
+    #[test]
+    fn a_collection_another_program_holds_is_not_an_asleep_headset() {
+        // #1263: with Swarm II holding the dock, nothing is shown rather than a sleeping headset.
+        assert!(!shows_asleep(Reading::InUse, 0x229B));
+        assert!(!shows_asleep(Reading::InUse, PC_DOCK));
+        assert!(shows_asleep(Reading::Silent, 0x229B));
+        assert!(!shows_asleep(Reading::Silent, PC_DOCK)); // unconfirmed: listed only once it answers
+        assert!(!shows_asleep(Reading::Level(50, false), 0x229B));
     }
 
     #[test]
