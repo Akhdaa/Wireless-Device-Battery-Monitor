@@ -14,6 +14,10 @@
 //! from captures of the app): the "SInf" session ask, then "SGSI" with the captured token and with a
 //! new session's. Key "250" = 1 while charging. 2287, the PC edition's dock (#921), is asked the same
 //! way; nobody has confirmed it.
+//!
+//! When Swarm II runs it reads the same input queue and takes the first reports of every reply, so
+//! what reaches BatteryHub starts mid-document ("\":\"0\",\"220\":...): the ordered 230/240/250 fields
+//! are all that is needed, and the dock answers that way (#1263).
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{self, HidColl, HidDev, OpenFailure};
 use crate::util::{Deadline, debug_log, sleep_ms};
@@ -163,6 +167,13 @@ fn read_xbox_gsi(d: &HidDev) -> Option<(i32, bool)> {
     None
 }
 
+/// The level of a reply, complete or with its first reports taken by Swarm II: the rest of a
+/// document still carries the ordered 230/240/250 fields (#921, #1263). On the PC dock (2287) the
+/// ("OR":"GSI") head is reliably the part Swarm reads, so what reaches us starts mid-document.
+fn dock_level(text: &str) -> Option<(i32, bool)> {
+    level(text).map(|level| (level, charging(text))).or_else(|| xbox_gsi(text))
+}
+
 /// Swarm II and GetInputReport consume the same queue on 2283. Let Swarm read
 /// the reply when possible. Only a new full GSI after our request is eligible.
 fn swarm_reply(bytes: &[u8]) -> Option<(i32, bool)> {
@@ -288,8 +299,8 @@ fn read_pro2(c: &HidColl) -> Reading {
                 {
                     return Reading::Level(percent, charging);
                 }
-            } else if let Some(found) = level(&text) {
-                return Reading::Level(found, charging(&text));
+            } else if let Some((percent, charging)) = dock_level(&text) {
+                return Reading::Level(percent, charging);
             }
         }
         debug_log(|| format!(
@@ -470,6 +481,19 @@ mod tests {
         assert_eq!(xbox_gsi(r#""240":"51","250":"1""#), None);
         assert_eq!(xbox_gsi(r#"{"OR":"BT","KVP":{"230":"2","240":"51","250":"1"}}"#), None);
         assert_eq!(xbox_gsi(r#""230":"2","240":"51"}}{"UP":"GSI","KVP":{"250":"1"}}"#), None);
+    }
+
+    #[test]
+    fn pro2_pc_dock_reads_the_tail_swarm_left() {
+        // Capture from 10F5:2287 with Swarm II running (BH_DEBUG): the first reports of the reply
+        // went to Swarm, so no "OR":"GSI" head is left (#1263).
+        let tail = r#"":"0","220":"My Headset","230":"2","240":"100","250":"0","2"#;
+        assert_eq!(level(tail), None); // the old reader needed the head of the document
+        assert_eq!(dock_level(tail), Some((100, false)));
+        // A complete document still goes through the ordinary reader.
+        let full = r#"{"OR":"GSI","KVP":{"240":"72","250":"1"}}"#;
+        assert_eq!(dock_level(full), Some((72, true)));
+        assert_eq!(dock_level(r#""230":"2","240":"101","250":"0""#), None);
     }
 
     #[test]
