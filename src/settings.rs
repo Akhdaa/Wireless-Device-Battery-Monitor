@@ -298,6 +298,20 @@ pub fn set_card_open(settings_key: &str, device_key: &str, mode: CardOpen) -> bo
     set_dword(settings_key, "CardOpen", device_key, mode as u32)
 }
 
+/// How long the mouse must rest on a device before its card or tooltip opens, in milliseconds.
+/// 0 (the default) opens it at once, as before (#1198).
+pub const HOVER_DELAYS: [u32; 4] = [0, 300, 500, 1000];
+
+pub fn card_delay(settings_key: &str, device_key: &str) -> u32 {
+    dword(settings_key, "CardDelay", device_key)
+        .filter(|ms| HOVER_DELAYS.contains(ms))
+        .unwrap_or(0)
+}
+
+pub fn set_card_delay(settings_key: &str, device_key: &str, ms: u32) -> bool {
+    set_dword(settings_key, "CardDelay", device_key, ms)
+}
+
 /// What closes a card opened with "Card on click". The second choice is the default: it behaves
 /// like Windows 11's Control Center, which stays up while you use its own controls and goes away
 /// when you click something else.
@@ -1248,7 +1262,7 @@ pub fn forget_unseen(settings_key: &str, now: u64) -> Vec<String> {
 
 /// Menu ids: BASE + device index * STRIDE + one of the item offsets below.
 pub const MENU_BASE: usize = 1000;
-const STRIDE: usize = 64;
+const STRIDE: usize = 80;
 /// Ids of the dynamic "Join with..." submenu: BASE + device index * MERGE_STRIDE + target index.
 /// Kept far above the device ids so a menu command can never be mistaken for a device action.
 pub const MERGE_ID_BASE: usize = 10000;
@@ -1292,13 +1306,14 @@ const ITEM_RESET_CARD_BG: usize = 56;
 const ITEM_CARD_BG_DIM: usize = 57; // + index into CARD_BG_DIMS
 const ITEM_SAVE_PROFILE_FIRST: usize = 15;
 const ITEM_DPI: usize = 63;
+const ITEM_CARD_DELAY: usize = 64; // + index into HOVER_DELAYS
 const _: () = assert!(ITEM_CARD_BG_DIM + CARD_BG_DIMS.len() <= ITEM_DPI && ITEM_DPI < STRIDE);
 const _: () = assert!(ITEM_COLOR_PRESET + PRESETS.len() <= ITEM_HOVER_CARD && ITEM_BATTERY_ONLY < STRIDE && ITEM_KEEP < STRIDE);
 const _: () = assert!(ITEM_THRESHOLD + THRESHOLDS.len() <= ITEM_SAVE_PROFILE_FIRST && ITEM_SAVE_PROFILE_FIRST + DeviceProfile::ALL.len() <= ITEM_MOVE_BACK && ITEM_RESET_HISTORY < STRIDE);
 const _: () = assert!(ITEM_RESET_ICON < STRIDE);
 const _: () = assert!(ITEM_BUDS + BudsStyle::ALL.len() <= ITEM_SPEED_TEST && ITEM_SPEED_TEST < STRIDE);
 const _: () = assert!(ITEM_CARD_DISMISS_CLICK < STRIDE && ITEM_SAME_NAME_PROMPT < STRIDE);
-const _: () = assert!(ITEM_CARD_BG_DIM + CARD_BG_DIMS.len() <= STRIDE);
+const _: () = assert!(ITEM_CARD_BG_DIM + CARD_BG_DIMS.len() <= ITEM_CARD_DELAY && ITEM_CARD_DELAY + HOVER_DELAYS.len() <= STRIDE);
 
 const PROFILE_MENU_BASE: usize = 400;
 const PROFILE_FOLLOW_DEFAULT: usize = 0;
@@ -1364,6 +1379,8 @@ pub enum DeviceAction {
     CardDismiss(CardDismiss),
     ToggleCardChart,
     ToggleCardTime,
+    /// How long the mouse must rest before an "On hover" card or tooltip opens, in milliseconds.
+    CardDelay(u32),
     ToggleBatteryOnly,
     ToggleRiseCharging,
     ToggleGlow,
@@ -1408,7 +1425,7 @@ fn checkbox(menu: HMENU, id: usize, label: &str, enabled: bool, icons: &mut Menu
 }
 
 fn append_card_choices(
-    info: HMENU, id: &impl Fn(usize) -> usize, mode: CardOpen, details: Option<(bool, bool)>, icons: &mut MenuIcons,
+    info: HMENU, id: &impl Fn(usize) -> usize, mode: CardOpen, delay: Option<u32>, details: Option<(bool, bool)>, icons: &mut MenuIcons,
 ) {
     unsafe {
         if let Ok(hover) = CreatePopupMenu() {
@@ -1418,6 +1435,10 @@ fn append_card_choices(
             let selected = matches!(mode, CardOpen::HoverCard | CardOpen::HoverTip);
             let _ = AppendMenuW(info, MF_STRING | MF_POPUP | checked(selected), hover.0 as usize, &hs(&tr("On hover")));
         }
+        // Next to "On hover", which is the only choice it applies to (#1198).
+        if let Some(ms) = delay.filter(|_| matches!(mode, CardOpen::HoverCard | CardOpen::HoverTip)) {
+            append_card_delays(info, id, ms, icons);
+        }
         for (item, choice) in [(ITEM_CARD_ON_CLICK, CardOpen::Click), (ITEM_HOVER_OFF, CardOpen::Nothing)] {
             let _ = AppendMenuW(info, MF_STRING | checked(mode == choice), id(item), &hs(&tr(choice.label())));
         }
@@ -1426,6 +1447,23 @@ fn append_card_choices(
             checkbox(info, id(ITEM_CARD_CHART), &tr("Battery chart on the card"), chart, icons, glyph::STATISTICS);
             checkbox(info, id(ITEM_CARD_TIME), &tr("Time left on the card"), time, icons, glyph::CLOCK);
         }
+    }
+}
+
+/// "Hover delay": how long the mouse must rest on a device before its card or tooltip opens
+/// (#1198). Only "On hover" waits: a card opened by a click opens at once.
+fn append_card_delays(info: HMENU, id: &impl Fn(usize) -> usize, current: u32, icons: &mut MenuIcons) {
+    unsafe {
+        let Ok(delays) = CreatePopupMenu() else { return };
+        for (index, ms) in HOVER_DELAYS.iter().enumerate() {
+            let label = match *ms {
+                0 => tr("Instant"),
+                ms if ms % 1000 == 0 => format!("{} s", ms / 1000),
+                ms => format!("{ms} ms"),
+            };
+            let _ = AppendMenuW(delays, MF_STRING | checked(*ms == current), id(ITEM_CARD_DELAY + index), &hs(&label));
+        }
+        attach_submenu(info, delays, &tr("Hover delay"), icons, glyph::CLOCK);
     }
 }
 
@@ -1476,7 +1514,7 @@ pub fn append_device_profiles(menu: HMENU, settings_key: &str, icons: &mut MenuI
                 let _ = AppendMenuW(details, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
             }
             if let Ok(info) = CreatePopupMenu() {
-                append_card_choices(info, &id, values.open, Some((values.chart, values.time)), icons);
+                append_card_choices(info, &id, values.open, None, Some((values.chart, values.time)), icons);
                 MenuIcons::check_or_icon(info);
                 attach_submenu(details, info, &tr(INFORMATION_DISPLAY), icons, glyph::INFO);
             }
@@ -1684,7 +1722,7 @@ pub fn append_device_menus(
             if let Ok(info) = CreatePopupMenu() {
                 let mode = card_open(settings_key, &d.key);
                 let details = (!sys && !only).then(|| (card_chart(settings_key, &d.key), card_time(settings_key, &d.key)));
-                append_card_choices(info, &id, mode, details, icons);
+                append_card_choices(info, &id, mode, Some(card_delay(settings_key, &d.key)), details, icons);
                 if mode == CardOpen::Click && let Ok(close) = CreatePopupMenu() {
                     let dismiss = card_dismiss(settings_key, &d.key);
                     let _ = AppendMenuW(close, MF_STRING | checked(dismiss == CardDismiss::Away), id(ITEM_CARD_DISMISS_AWAY), &hs(&tr("When the mouse leaves the card")));
@@ -1801,6 +1839,7 @@ pub fn decode_menu_id(id: usize) -> Option<(usize, DeviceAction)> {
         ITEM_CARD_BG => DeviceAction::CardBackground,
         ITEM_RESET_CARD_BG => DeviceAction::ResetCardBackground,
         i if (ITEM_CARD_BG_DIM..ITEM_CARD_BG_DIM + CARD_BG_DIMS.len()).contains(&i) => DeviceAction::CardBgDim(CARD_BG_DIMS[i - ITEM_CARD_BG_DIM]),
+        i if (ITEM_CARD_DELAY..ITEM_CARD_DELAY + HOVER_DELAYS.len()).contains(&i) => DeviceAction::CardDelay(HOVER_DELAYS[i - ITEM_CARD_DELAY]),
         ITEM_MOVE_BACK => DeviceAction::Move(false),
         ITEM_MOVE_ON => DeviceAction::Move(true),
         ITEM_RESET_HISTORY => DeviceAction::ResetHistory,
@@ -2017,6 +2056,7 @@ mod tests {
         let device = DeviceStatus { key: "mouse".into(), kind: DeviceKind::Mouse, ..Default::default() };
         assert!(set_card_chart(&sk, &device.key, false));
         assert!(set_card_time(&sk, &device.key, true));
+        assert!(set_card_delay(&sk, &device.key, 500));
         for (mode, only) in [
             (CardOpen::HoverCard, false), (CardOpen::HoverTip, false), (CardOpen::Nothing, false),
             (CardOpen::Click, true), (CardOpen::Click, false),
@@ -2062,6 +2102,19 @@ mod tests {
                         assert_eq!(flags & MF_CHECKED.0 != 0, checked);
                     } else {
                         assert_eq!(flags, u32::MAX);
+                    }
+                }
+                // "Hover delay" sits right after "On hover", the only choice it applies to (#1198).
+                let delay_menu = GetSubMenu(info, 1);
+                let opens_on_hover = matches!(mode, CardOpen::HoverCard | CardOpen::HoverTip);
+                assert_eq!(delay_menu != HMENU::default(), opens_on_hover);
+                if opens_on_hover {
+                    assert_eq!(card_delay(&sk, &device.key), 500);
+                    for (index, ms) in HOVER_DELAYS.iter().enumerate() {
+                        let flags = state(delay_menu, ITEM_CARD_DELAY + index);
+                        assert_ne!(flags, u32::MAX);
+                        assert_eq!(flags & MF_CHECKED.0 != 0, *ms == 500);
+                        assert_eq!(decode_menu_id(MENU_BASE + ITEM_CARD_DELAY + index), Some((0, DeviceAction::CardDelay(*ms))));
                     }
                 }
                 let close = GetSubMenu(info, GetMenuItemCount(Some(info)) - 1);
