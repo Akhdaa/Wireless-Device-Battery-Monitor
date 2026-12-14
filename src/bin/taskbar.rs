@@ -34,7 +34,7 @@ use windows::Win32::UI::Controls::{
     TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_GETBUBBLESIZE, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -76,6 +76,7 @@ const WM_DPI_DONE: u32 = WM_APP + 33;
 const WM_RAPOO_PUSH: u32 = WM_APP + 35;
 // Not exported by the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_MOUSEHOVER: u32 = 0x02A1;
 const TIMER_POLL: usize = 1;
 const TIMER_PLACE: usize = 2;
 const TIMER_DEVCHANGE: usize = 3;
@@ -747,6 +748,8 @@ struct App {
     history_saved: Option<Instant>,
     history_pruned: Option<Instant>,
     tip_for: Option<usize>,
+    /// The device whose card or tooltip waits for the mouse to rest on it ("Hover delay", #1198).
+    hover_waiting: Option<usize>,
     tracking: bool,
     taskbar_created: u32,
     use_tray_space: bool,
@@ -7268,6 +7271,16 @@ impl App {
 
     /// Mouse at (x, y) on a strip: the device under it (along x, or along y on a vertical taskbar).
     fn hover(&mut self, on: HWND, x: i32, y: i32) {
+        self.hover_at(on, x, y, false);
+    }
+
+    /// The mouse rested on a device for its "Hover delay": open what was waiting for it (#1198).
+    fn hover_settled(&mut self, on: HWND, x: i32, y: i32) {
+        self.hover_at(on, x, y, true);
+    }
+
+    /// `settled`: Windows' hover time ran out with the mouse still on the strip.
+    fn hover_at(&mut self, on: HWND, x: i32, y: i32, settled: bool) {
         // While a widget is dragged another one passing under the mouse makes Windows report that
         // the mouse left: its card opened then and the drag lagged behind the mouse.
         if MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) || self.moving.is_some() {
@@ -7282,6 +7295,8 @@ impl App {
         let hit = self.view(on).and_then(|v| v.hits.iter().find(|h| x >= h.0 && x < h.1).map(|h| (h.2, h.0, h.1)));
         let under = hit.and_then(|h| self.strip_device(on, h.0));
         let mode = under.as_ref().map_or(settings::CardOpen::HoverCard, |d| settings::card_open(SETTINGS_KEY, &d.key));
+        // How long the mouse must rest before this device's card or tooltip opens (#1198).
+        let delay = under.as_ref().map_or(0, |d| settings::card_delay(SETTINGS_KEY, &d.key));
         self.card_away = None;
         // A clicked card in mouse-leave mode keeps its timer across strip visits. Auto-hide can
         // move the strip away without a corresponding WM_MOUSELEAVE.
@@ -7301,17 +7316,36 @@ impl App {
             self.tip_on = on;
             self.tracking = false;
             self.tip_for = None;
+            self.hover_waiting = None;
         }
         unsafe {
             if !self.tracking {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: on, dwHoverTime: 0 };
+                // TME_HOVER only where a card waits for the mouse: elsewhere it would open at once.
+                let flags = if delay > 0 { TME_LEAVE | TME_HOVER } else { TME_LEAVE };
+                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: flags, hwndTrack: on, dwHoverTime: delay };
                 self.tracking = TrackMouseEvent(&mut tme).is_ok();
+            } else if delay > 0 && !settled {
+                // Moving the mouse cancels Windows' hover time: ask for it again where it is now.
+                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_HOVER, hwndTrack: on, dwHoverTime: delay };
+                let _ = TrackMouseEvent(&mut tme);
             }
             let key = hit.map(|h| h.0).unwrap_or(usize::MAX);
-            if self.tip_for == Some(key) {
+            if settled {
+                // Only a device whose card was waiting for the rest of the mouse opens now.
+                if self.hover_waiting.take() != Some(key) {
+                    return;
+                }
+            } else if self.tip_for == Some(key) {
                 return;
+            } else {
+                self.tip_for = Some(key);
+                // A card or tooltip with a "Hover delay": WM_MOUSEHOVER opens it (#1198).
+                if hit.is_some() && delay > 0 && matches!(mode, settings::CardOpen::HoverCard | settings::CardOpen::HoverTip) {
+                    self.hover_waiting = Some(key);
+                    return;
+                }
+                self.hover_waiting = None;
             }
-            self.tip_for = Some(key);
             // The card (name, level, last 24 hours) above the hovered device, or the short
             // tooltip, or nothing (the device's "On hover" setting); nothing between devices.
             match (hit, mode) {
@@ -7434,6 +7468,7 @@ impl App {
         self.hide_card();
         self.tracking = false;
         self.tip_for = None;
+        self.hover_waiting = None;
         if !self.tip.0.is_null() {
             unsafe {
                 let mut ti = tool_info(self.main, &mut [0u16]);
@@ -9840,7 +9875,7 @@ fn menu_continuation(id: usize, devices: &[DeviceStatus]) -> MenuContinuation {
             | DeviceAction::ToggleRedIcon | DeviceAction::ToggleRiseCharging | DeviceAction::ToggleDpi | DeviceAction::IconColor(_)
             | DeviceAction::Threshold(_) | DeviceAction::Buds(_) | DeviceAction::ToggleShown
             | DeviceAction::ToggleSameNamePrompt | DeviceAction::ResetIcon | DeviceAction::ResetCardBackground
-            | DeviceAction::CardBgDim(_) => Update,
+            | DeviceAction::CardBgDim(_) | DeviceAction::CardDelay(_) => Update,
             DeviceAction::ToggleBatteryOnly
                 if devices.get(device_index).is_some_and(|d| settings::battery_only(SETTINGS_KEY, &d.key)) => Update,
             DeviceAction::ToggleKeep | DeviceAction::ResetName => Restore,
@@ -11294,6 +11329,11 @@ fn device_action(
             settings::set_card_open(SETTINGS_KEY, &d.key, mode);
             with_app(|a| a.hide_tip());
         }
+        DeviceAction::CardDelay(ms) => {
+            settings::set_card_delay(SETTINGS_KEY, &d.key, ms);
+            dbg_log(&format!("menu: {} card_delay={ms} ms", d.key));
+            with_app(|a| a.hide_tip());
+        }
         DeviceAction::SaveProfile(profile) => {
             if let (Some(owner), Some(defaults)) = (with_app(|a| a.main), defaults)
                 && !profile.toggle_saved(SETTINGS_KEY, defaults)
@@ -12399,6 +12439,13 @@ extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 } else {
                     with_app(|a| a.leave_strip());
                 }
+                LRESULT(0)
+            }
+            WM_MOUSEHOVER => {
+                // The device's "Hover delay" ran out with the mouse still on it (#1198).
+                with_app(|a| {
+                    a.hover_settled(hwnd, (lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+                });
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
