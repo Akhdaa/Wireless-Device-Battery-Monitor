@@ -10408,6 +10408,9 @@ unsafe fn show_menu_once(
                     for (i, (code, name)) in languages.iter().enumerate().take(ID_LANG_LAST - ID_LANG_FIRST + 1) {
                         let on = chosen.eq_ignore_ascii_case(code);
                         let _ = AppendMenuW(sub, MF_STRING | check(on), ID_LANG_FIRST + i, &windows::core::HSTRING::from(name.as_str()));
+                        if let Some(flag) = ui::flag_glyph(code) {
+                            icons.set(sub, (ID_LANG_FIRST + i) as u32, false, flag);
+                        }
                     }
                     let _ = AppendMenuW(sub, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                     let _ = AppendMenuW(sub, MF_STRING, ID_LANG_NEW, &windows::core::HSTRING::from(tr("Create your own language...")));

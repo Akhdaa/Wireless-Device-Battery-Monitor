@@ -353,6 +353,113 @@ mod tests {
 
 // ---- menu icons --------------------------------------------------------------------------------
 
+/// Country flags for the Language menu, drawn pixel by pixel (Windows has no flag glyphs: the
+/// emoji flags show as two letters). A flag is a private-use character after `glyph::EARBUDS`.
+const FLAG_BASE: u32 = 0xF0010;
+/// (language file code, country). Languages not listed (a user's own) show no flag.
+const FLAGS: [(&str, &str); 23] = [
+    ("bn", "BD"), ("cs", "CZ"), ("de", "DE"), ("en", "GB"), ("es", "ES"), ("fr", "FR"), ("hu", "HU"), ("id", "ID"),
+    ("it", "IT"), ("ja", "JP"), ("ko", "KR"), ("nl", "NL"), ("pl", "PL"), ("pt-br", "BR"), ("ro", "RO"), ("ru", "RU"),
+    ("sv", "SE"), ("th", "TH"), ("tr", "TR"), ("uk", "UA"), ("vi", "VN"), ("zh-cn", "CN"), ("zh-tw", "TW"),
+];
+
+/// The menu icon standing for the flag of the language `code`.
+pub fn flag_glyph(code: &str) -> Option<char> {
+    FLAGS.iter().position(|(c, _)| c.eq_ignore_ascii_case(code)).and_then(|i| char::from_u32(FLAG_BASE + i as u32))
+}
+
+fn flag_index(g: Option<char>) -> Option<usize> {
+    let i = (g? as u32).checked_sub(FLAG_BASE)? as usize;
+    (i < FLAGS.len()).then_some(i)
+}
+
+/// Colour (0xRRGGBB) of the flag of `country` at (u, v), both 0..1 on a 3:2 flag.
+fn flag_rgb(country: &str, u: f32, v: f32) -> u32 {
+    let c = |r: u32, g: u32, b: u32| r << 16 | g << 8 | b;
+    let (white, black) = (c(255, 255, 255), c(0, 0, 0));
+    let (x, y) = (u * 1.5, v);
+    let stripes = |t: f32, cols: &[(f32, u32)]| {
+        let total: f32 = cols.iter().map(|k| k.0).sum();
+        let mut at = 0.0;
+        for (w, col) in cols {
+            at += w / total;
+            if t < at {
+                return *col;
+            }
+        }
+        cols[cols.len() - 1].1
+    };
+    let disc = |cx: f32, cy: f32, r: f32| (x - cx).powi(2) + (y - cy).powi(2) < r * r;
+    // A five-point star pointing up.
+    let star = |cx: f32, cy: f32, r: f32| {
+        let (dx, dy) = (x - cx, y - cy);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > r {
+            return false;
+        }
+        let sector = std::f32::consts::TAU / 5.0;
+        let mut a = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2).rem_euclid(sector);
+        if a > sector / 2.0 {
+            a = sector - a;
+        }
+        let ri = r * 0.382;
+        let (ex, ey) = (ri * (sector / 2.0).cos() - r, ri * (sector / 2.0).sin());
+        ex * (d * a.sin()) - ey * (d * a.cos() - r) >= 0.0
+    };
+    match country {
+        "PL" => stripes(v, &[(1.0, white), (1.0, c(220, 20, 60))]),
+        "DE" => stripes(v, &[(1.0, black), (1.0, c(221, 0, 0)), (1.0, c(255, 206, 0))]),
+        "FR" => stripes(u, &[(1.0, c(0, 85, 164)), (1.0, white), (1.0, c(239, 65, 53))]),
+        "IT" => stripes(u, &[(1.0, c(0, 146, 70)), (1.0, white), (1.0, c(206, 43, 55))]),
+        "NL" => stripes(v, &[(1.0, c(174, 28, 40)), (1.0, white), (1.0, c(33, 70, 139))]),
+        "RU" => stripes(v, &[(1.0, white), (1.0, c(0, 57, 166)), (1.0, c(213, 43, 30))]),
+        "UA" => stripes(v, &[(1.0, c(0, 87, 183)), (1.0, c(255, 215, 0))]),
+        "HU" => stripes(v, &[(1.0, c(205, 42, 62)), (1.0, white), (1.0, c(67, 111, 77))]),
+        "RO" => stripes(u, &[(1.0, c(0, 43, 127)), (1.0, c(252, 209, 22)), (1.0, c(206, 17, 38))]),
+        "ID" => stripes(v, &[(1.0, c(206, 17, 38)), (1.0, white)]),
+        "ES" => stripes(v, &[(1.0, c(170, 21, 27)), (2.0, c(241, 191, 0)), (1.0, c(170, 21, 27))]),
+        "TH" => stripes(v, &[(1.0, c(165, 25, 49)), (1.0, white), (2.0, c(45, 42, 74)), (1.0, white), (1.0, c(165, 25, 49))]),
+        "SE" => {
+            if (0.40..0.60).contains(&v) || (0.40..0.57).contains(&u) { c(254, 204, 2) } else { c(0, 106, 167) }
+        }
+        "CZ" => {
+            if x < 0.75 * (1.0 - (2.0 * y - 1.0).abs()) { c(17, 69, 126) } else { stripes(v, &[(1.0, white), (1.0, c(215, 20, 26))]) }
+        }
+        "TR" => {
+            if star(0.97, 0.5, 0.12) || (disc(0.6, 0.5, 0.25) && !disc(0.68, 0.5, 0.2)) { white } else { c(227, 10, 23) }
+        }
+        "VN" => if star(0.75, 0.52, 0.3) { c(255, 255, 0) } else { c(218, 37, 29) },
+        "CN" => if star(0.3, 0.3, 0.2) { c(255, 222, 0) } else { c(222, 41, 16) },
+        "TW" => {
+            if x < 0.75 && y < 0.5 { if disc(0.375, 0.25, 0.13) { white } else { c(0, 0, 149) } } else { c(254, 0, 0) }
+        }
+        "JP" => if disc(0.75, 0.5, 0.3) { c(188, 0, 45) } else { white },
+        "KR" => {
+            if disc(0.75, 0.5, 0.25) { if y < 0.5 { c(205, 46, 58) } else { c(0, 71, 160) } } else { white }
+        }
+        "BD" => if disc(0.68, 0.5, 0.3) { c(244, 42, 65) } else { c(0, 106, 78) },
+        "BR" => {
+            if disc(0.75, 0.5, 0.2) { c(0, 39, 118) } else if (x - 0.75).abs() / 0.65 + (y - 0.5).abs() / 0.43 < 1.0 { c(254, 223, 0) } else { c(0, 155, 58) }
+        }
+        "GB" => {
+            let (d1, d2) = (0.832 * (v - u).abs(), 0.832 * (u + v - 1.0).abs());
+            let (cx, cy) = ((u - 0.5).abs() * 1.5, (v - 0.5).abs());
+            if cx < 0.09 || cy < 0.09 {
+                c(200, 16, 46)
+            } else if cx < 0.16 || cy < 0.16 {
+                white
+            } else if d1.min(d2) < 0.045 {
+                c(200, 16, 46)
+            } else if d1.min(d2) < 0.1 {
+                white
+            } else {
+                c(1, 33, 105)
+            }
+        }
+        _ => c(128, 128, 128),
+    }
+}
+
 /// Segoe Fluent Icons code points used in the menus (one icon set, the one Windows 11 uses).
 pub mod glyph {
     /// Not a font glyph: stands for the drawn earbuds icon (crate::gui::earbuds_icon).
@@ -431,6 +538,9 @@ pub fn icon_font_face() -> &'static str {
 /// A glyph as a 32-bit premultiplied bitmap of `size` px for a menu item (white on dark menus,
 /// black on light ones). The caller deletes it after the menu closed.
 pub fn glyph_bitmap(g: char, size: i32, dark: bool) -> Option<windows::Win32::Graphics::Gdi::HBITMAP> {
+    if flag_index(Some(g)).is_some() {
+        return None;
+    }
     let g = if g == glyph::DASHBOARD && !has_fluent_icons() { glyph::DASHBOARD_MDL2 } else { g };
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -1087,7 +1197,27 @@ pub fn draw_menu_item(owner: HWND, dis: &windows::Win32::UI::Controls::DRAWITEMS
                 let fg = if disabled { st.disabled } else { st.text };
                 // Icon column: a radio dot or check mark for selected settings.
                 let mark = if checked { Some(if item.radio { '•' } else { glyph::CHECK }) } else { item.glyph };
-                if mark == Some(glyph::EARBUDS) {
+                if let Some(i) = flag_index(mark) {
+                    let (fw, fh) = (px(16.0), px(11.0));
+                    let (x0, y0) = (px(9.0), (h - fh) / 2);
+                    for fy in 0..fh {
+                        for fx in 0..fw {
+                            let (x, y) = (x0 + fx, y0 + fy);
+                            if x < 0 || x >= w || y < 0 || y >= h {
+                                continue;
+                            }
+                            let edge = fx == 0 || fy == 0 || fx == fw - 1 || fy == fh - 1;
+                            let col = flag_rgb(FLAGS[i].1, (fx as f32 + 0.5) / fw as f32, (fy as f32 + 0.5) / fh as f32);
+                            pix[(y * w + x) as usize] = if edge {
+                                let (tr, tg, tb) = split(st.text);
+                                let m = |sh: u32, t: u8| (((col >> sh & 0xFF) as f32) * 0.65 + t as f32 * 0.35).round() as u32;
+                                m(16, tr) << 16 | m(8, tg) << 8 | m(0, tb)
+                            } else {
+                                col
+                            };
+                        }
+                    }
+                } else if mark == Some(glyph::EARBUDS) {
                     // Drawn, not a font glyph: blended in the text colour.
                     let n = px(16.0);
                     let (x0, y0) = (px(9.0), (h - n) / 2);
@@ -1137,4 +1267,19 @@ pub fn draw_menu_item(owner: HWND, dis: &windows::Win32::UI::Controls::DRAWITEMS
         }
         true
     })
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+
+    #[test]
+    fn every_built_in_language_has_a_flag_with_more_than_one_colour() {
+        for (code, country) in FLAGS {
+            assert_eq!(flag_index(flag_glyph(code)).map(|i| FLAGS[i].1), Some(country));
+            let colours: std::collections::HashSet<u32> = (0..11).flat_map(|y| (0..16).map(move |x| flag_rgb(country, (x as f32 + 0.5) / 16.0, (y as f32 + 0.5) / 11.0))).collect();
+            assert!(colours.len() >= 2, "{country}");
+        }
+        assert_eq!(flag_glyph("xx"), None);
+    }
 }
