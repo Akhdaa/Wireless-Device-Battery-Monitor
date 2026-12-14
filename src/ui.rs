@@ -356,12 +356,7 @@ mod tests {
 /// Country flags for the Language menu, drawn pixel by pixel (Windows has no flag glyphs: the
 /// emoji flags show as two letters). A flag is a private-use character after `glyph::EARBUDS`.
 const FLAG_BASE: u32 = 0xF0010;
-/// (language file code, country). Languages not listed (a user's own) show no flag.
-const FLAGS: [(&str, &str); 23] = [
-    ("bn", "BD"), ("cs", "CZ"), ("de", "DE"), ("en", "GB"), ("es", "ES"), ("fr", "FR"), ("hu", "HU"), ("id", "ID"),
-    ("it", "IT"), ("ja", "JP"), ("ko", "KR"), ("nl", "NL"), ("pl", "PL"), ("pt-br", "BR"), ("ro", "RO"), ("ru", "RU"),
-    ("sv", "SE"), ("th", "TH"), ("tr", "TR"), ("uk", "UA"), ("vi", "VN"), ("zh-cn", "CN"), ("zh-tw", "TW"),
-];
+use crate::i18n::FLAGS;
 
 /// The menu icon standing for the flag of the language `code`.
 pub fn flag_glyph(code: &str) -> Option<char> {

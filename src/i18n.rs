@@ -58,6 +58,21 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("zh-TW", include_str!("../lang/zh-TW.txt")),
 ];
 
+/// (language file code, country) for the flag shown in front of a built-in language. A user's own
+/// language is not listed and shows none.
+pub const FLAGS: [(&str, &str); 23] = [
+    ("bn", "BD"), ("cs", "CZ"), ("de", "DE"), ("en", "GB"), ("es", "ES"), ("fr", "FR"), ("hu", "HU"), ("id", "ID"),
+    ("it", "IT"), ("ja", "JP"), ("ko", "KR"), ("nl", "NL"), ("pl", "PL"), ("pt-br", "BR"), ("ro", "RO"), ("ru", "RU"),
+    ("sv", "SE"), ("th", "TH"), ("tr", "TR"), ("uk", "UA"), ("vi", "VN"), ("zh-cn", "CN"), ("zh-tw", "TW"),
+];
+
+/// The flag of the country of language `code` as an emoji (two regional indicator letters), for
+/// systems that draw them (macOS; Windows shows them as letters).
+pub fn flag_emoji(code: &str) -> Option<String> {
+    let (_, country) = FLAGS.iter().find(|(c, _)| c.eq_ignore_ascii_case(code))?;
+    country.bytes().map(|b| char::from_u32(0x1F1E6 + u32::from(b - b'A'))).collect()
+}
+
 /// One parsed language file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Language {
@@ -374,6 +389,13 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_flag_is_two_regional_indicator_letters() {
+        assert_eq!(flag_emoji("pl").as_deref(), Some("\u{1F1F5}\u{1F1F1}"));
+        assert_eq!(flag_emoji("PT-BR").as_deref(), Some("\u{1F1E7}\u{1F1F7}"));
+        assert_eq!(flag_emoji("xx"), None);
     }
 
     #[test]
