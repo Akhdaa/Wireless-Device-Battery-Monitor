@@ -117,9 +117,11 @@ impl Preferences {
     }
 }
 
-/// One Windows notification per discharge, with 5 points of hysteresis for noisy readings.
+/// One Windows notification when the level reaches the threshold, and again at 10% and 5% when
+/// the threshold is above them (once each per discharge), with 5 points of hysteresis for noisy
+/// readings.
 #[derive(Default)]
-pub struct Notifications(HashSet<String>);
+pub struct Notifications(HashMap<String, i32>);
 
 impl Notifications {
     pub fn check(&mut self, device: &DeviceStatus, prefs: Preferences) -> bool {
@@ -131,7 +133,18 @@ impl Notifications {
             self.forget(&device.key);
             return false;
         }
-        prefs.notify && (0..=threshold).contains(&device.percent) && self.0.insert(device.key.clone())
+        if !prefs.notify || !(0..=threshold).contains(&device.percent) {
+            return false;
+        }
+        // The lowest stage (threshold, 10, 5) that the level is at or below.
+        let stage = [threshold, 10, 5].into_iter().filter(|s| *s <= threshold && device.percent <= *s).min().unwrap_or(threshold);
+        match self.0.get(&device.key) {
+            Some(told) if *told <= stage => false,
+            _ => {
+                self.0.insert(device.key.clone(), stage);
+                true
+            }
+        }
     }
 
     pub fn forget(&mut self, key: &str) {
@@ -704,6 +717,24 @@ mod tests {
         pad.charging = false;
         pad.percent = 40;
         assert!(toasts.check(&pad, prefs));
+    }
+
+    #[test]
+    fn a_high_threshold_warns_again_at_ten_and_five_percent_once_each() {
+        let prefs = Preferences { notify_threshold: 20, ..Default::default() };
+        let mut toasts = Notifications::default();
+        let mut device = DeviceStatus { key: "mouse".into(), percent: 20, ..Default::default() };
+        assert!(toasts.check(&device, prefs));
+        device.percent = 15;
+        assert!(!toasts.check(&device, prefs));
+        device.percent = 10;
+        assert!(toasts.check(&device, prefs));
+        device.percent = 9;
+        assert!(!toasts.check(&device, prefs));
+        device.percent = 5;
+        assert!(toasts.check(&device, prefs));
+        device.percent = 3;
+        assert!(!toasts.check(&device, prefs));
     }
 
     #[test]

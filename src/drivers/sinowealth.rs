@@ -58,6 +58,11 @@ fn read(c: &HidColl) -> Option<Option<u8>> {
     Some(ask(&d, CMD_BATTERY).and_then(|r| parse_battery(&r)))
 }
 
+/// For the unknown-devices pass: the same reading, with no charging state.
+pub(crate) fn autodetect_read(c: &HidColl) -> Option<Option<(i32, bool)>> {
+    read(c).map(|found| found.map(|level| (i32::from(level), false)))
+}
+
 /// Model from the product string ("M690-PRO" on that receiver); most only say "2.4G Wireless Receiver".
 pub fn name(product: &str) -> String {
     let p = product.trim();

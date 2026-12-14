@@ -1,7 +1,7 @@
 //! "Try to read unknown devices" (off by default): a USB product no driver claims is asked for its
 //! battery when one of its HID collections has exactly the layout of a protocol family several brands
 //! share. Ported from the original BatteryHub's autodetect (GPL-3.0, src/drivers/autodetect.cpp), with
-//! three of its families: Compx, Raigor and DriverCore.
+//! six of its families: Compx, Raigor, DriverCore, Sinowealth, Semico and NuPhy.
 //!
 //! Every query is a read, but a device of another protocol could still take a foreign frame badly, so
 //! the pass is narrow: only products nobody claimed (it runs after every driver and the standard HID
@@ -45,12 +45,27 @@ fn drivercore_layout(c: &HidColl) -> bool {
     c.page() == 0xFFFF && c.usage() == 0x0000 && c.in_len() == 0 && c.out_len() == 0 && c.feat_len() == 65
 }
 
+fn sinowealth_layout(c: &HidColl) -> bool {
+    c.iface == 1 && c.page() == 0xFF00 && c.usage() == 0x0001 && c.feat_len() == 8 && c.in_len() == 0 && c.out_len() == 0
+}
+
+fn semico_layout(c: &HidColl) -> bool {
+    c.iface == 0 && c.page() == 0xFF02 && c.usage() == 0x0002 && c.in_len() == 65 && c.out_len() == 65
+}
+
+fn nuphy_layout(c: &HidColl) -> bool {
+    c.vid == 0x19F5 && c.page() == 0x0001 && c.usage() == 0x0000 && c.in_len() == 65 && c.out_len() == 65 && c.feat_len() == 0
+}
+
 fn raigor_read(c: &HidColl) -> Option<Option<(i32, bool)>> {
     super::raigor::read(c).map(|(percent, connected)| (connected && percent > 0).then_some((percent, false)))
 }
 
-const FAMILIES: [Family; 3] = [
+const FAMILIES: [Family; 6] = [
     Family { name: "compx", label: "Compx", kind: DeviceKind::Mouse, matches: compx_layout, read: super::compx::autodetect_read },
+    Family { name: "semico", label: "Semico", kind: DeviceKind::Keyboard, matches: semico_layout, read: super::semico::autodetect_read },
+    Family { name: "sinowealth", label: "Sinowealth", kind: DeviceKind::Mouse, matches: sinowealth_layout, read: super::sinowealth::autodetect_read },
+    Family { name: "nuphy", label: "NuPhy", kind: DeviceKind::Keyboard, matches: nuphy_layout, read: super::nuphy::autodetect_read },
     Family { name: "raigor", label: "Raigor", kind: DeviceKind::Mouse, matches: raigor_layout, read: raigor_read },
     Family { name: "drivercore", label: "DriverCore", kind: DeviceKind::Mouse, matches: drivercore_layout, read: super::drivercore::autodetect_read },
 ];

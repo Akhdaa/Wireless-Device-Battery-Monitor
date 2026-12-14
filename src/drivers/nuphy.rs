@@ -37,6 +37,12 @@ fn matching(c: &HidColl) -> bool {
     c.page() == 0x0001 && c.usage() == 0x0000 && c.in_len() == 65 && c.out_len() == 65 && c.feat_len() == 0
 }
 
+/// For the unknown-devices pass: NuPhy's own vendor ID and layout only.
+pub(crate) fn autodetect_read(c: &HidColl) -> Option<Option<(i32, bool)>> {
+    (c.vid == VID && matching(c)).then_some(())?;
+    HidDev::open(c)?.ask(&REQUEST, 400, battery).map(Some)
+}
+
 pub fn poll(ctx: &mut PollContext) {
     let mut shown: Vec<&str> = Vec::new();
     for (pid, name, via) in MODELS {

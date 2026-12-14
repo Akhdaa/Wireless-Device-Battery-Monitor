@@ -40,6 +40,11 @@ pub fn parse(r: &[u8]) -> Option<Option<i32>> {
     }
 }
 
+/// For the unknown-devices pass.
+pub(crate) fn autodetect_read(c: &hid::HidColl) -> Option<Option<(i32, bool)>> {
+    HidDev::open(c)?.ask(&request(), REPLY_MS, parse).map(|found| found.map(|level| (level, false)))
+}
+
 fn model(pid: u16) -> Option<&'static str> {
     match pid {
         0xA034 => Some("Attack Shark X98"),
