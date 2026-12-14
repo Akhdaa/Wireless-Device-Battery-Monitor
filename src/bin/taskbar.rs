@@ -750,6 +750,8 @@ struct App {
     tip_for: Option<usize>,
     /// The device whose card or tooltip waits for the mouse to rest on it ("Hover delay", #1198).
     hover_waiting: Option<usize>,
+    /// Whether the only input Windows saw came from our own reads (#1244).
+    quiet: batteryhub::quiet::InputWatch,
     tracking: bool,
     taskbar_created: u32,
     use_tray_space: bool,
@@ -7481,6 +7483,8 @@ impl App {
     /// the mouse has not moved since the right-click no MOUSEMOVE comes to do it: the widget then
     /// looks dead until the pointer is nudged.
     fn after_menu(&mut self) {
+        // The user is at the PC, whatever the idle timer said before (#1244).
+        self.wake_reads();
         let mut pt = POINT::default();
         if !unsafe { GetCursorPos(&mut pt) }.is_ok() {
             return;
@@ -7520,6 +7524,9 @@ impl App {
         let rescan = !self.scanned || self.devchange || self.forget;
         self.scanned = true;
         dbg_log(&format!("poll started (device change: {}, rescan: {rescan}, interval: {} min)", self.devchange, refresh_minutes()));
+        if let Some((now, _)) = input_clock() {
+            self.quiet.read_started(now);
+        }
         ui::poll_async(self.main, WM_POLL_DONE, rescan);
     }
 
@@ -7552,6 +7559,11 @@ impl App {
                 || batteryhub::drivers::rapoo::is_live_listener(hw.0, hw.1))
                 .then_some(hw)
         }));
+        // Their answers reset Windows' idle timer: while nobody is at the PC, leave them alone or it
+        // never turns the display off or sleeps (#1244).
+        if batteryhub::device::is_quiet() {
+            ids.retain(|hw| !batteryhub::device::answers_as_input(hw.0, hw.1));
+        }
         ids
     }
 
@@ -7574,6 +7586,9 @@ impl App {
         let ids: Vec<(u16, u16)> = ids.into_iter().collect();
         dbg_log(&format!("quick read of {ids:04X?}{}", if airpods { " + AirPods" } else { "" }));
         let ids2 = ids.clone();
+        if let Some((now, _)) = input_clock() {
+            self.quiet.read_started(now);
+        }
         QUICK_IDS.with(|q| *q.borrow_mut() = ids);
         ui::run_async(self.main, WM_QUICK_DONE, move || {
             let mut out = if ids2.is_empty() { Vec::new() } else { batteryhub::device::poll_hardware(&ids2) };
@@ -8418,9 +8433,20 @@ impl App {
         }
     }
 
+    /// Someone is at the PC: read again the devices left alone because their answers reset the
+    /// idle timer (#1244).
+    fn wake_reads(&mut self) {
+        if self.quiet.settled() {
+            dbg_log("the user is back: reading the devices that answer as input again");
+            self.quiet.resume();
+        }
+        batteryhub::device::set_quiet(false);
+    }
+
     /// Menu refresh: `devices` = full rescan that drops devices that are gone right away;
     /// otherwise only the battery levels are read again (devices keep their grace period).
     fn manual_refresh(&mut self, devices: bool) {
+        self.wake_reads();
         self.forget |= devices;
         self.manual = true;
         self.start_poll();
@@ -9095,6 +9121,14 @@ fn app_icon() -> Option<HICON> {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         LoadImageW(Some(hinst.into()), windows::core::PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok().map(|h| HICON(h.0))
     }
+}
+
+/// `GetTickCount` and `GetLastInputInfo().dwTime`, both on the same millisecond clock.
+fn input_clock() -> Option<(u64, u64)> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then(|| (u64::from(unsafe { GetTickCount() }), u64::from(info.dwTime)))
 }
 
 /// A good moment for a reminder: someone at the keyboard or mouse in the last five minutes, and
@@ -12565,6 +12599,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         }
                     }
                     TIMER_QUICK => {
+                        // Was the last idle reset our own read or the user? Decide before reading
+                        // again, so a PC whose only "input" is BatteryHub's may sleep (#1244).
+                        if let Some((_, last_input)) = input_clock() {
+                            let settled = a.quiet.settle(last_input);
+                            batteryhub::device::set_quiet(settled);
+                        }
                         if !a.game_pause(paused_for_game()) {
                             a.start_quick();
                         }

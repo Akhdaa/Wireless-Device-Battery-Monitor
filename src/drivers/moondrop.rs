@@ -10,8 +10,10 @@
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::{HidColl, HidDev};
 
-const VID: u16 = 0x35D8;
-const PID: u16 = 0x0133;
+/// Answers on its consumer-control collection, which Windows counts as input: see
+/// `crate::quiet` (#1244).
+pub const VID: u16 = 0x35D8;
+pub const PID: u16 = 0x0133;
 const REPORT: u8 = 0x4B;
 const BATTERY: u8 = 0x27;
 const LINK: u8 = 0x31;
