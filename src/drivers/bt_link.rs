@@ -27,7 +27,7 @@ use windows::Win32::Networking::WinSock::{
 use windows::core::{GUID, Ref};
 
 use super::sdi::{CLASS_OF_DEVICE, DevSet, IS_CONNECTED};
-use super::{galaxy_buds, jbl_flip7, marshall, nothing_ear, sony_mdr, soundcore};
+use super::{galaxy_buds, jbl_flip7, marshall, nothing_ear, oppo_melody, sony_mdr, soundcore};
 use crate::ble;
 use crate::device::{Buds, DeviceKind, DeviceStatus, PollContext};
 use crate::util::Deadline;
@@ -391,7 +391,7 @@ pub(super) struct Model {
 }
 
 /// The first match reads the device, so the broad name matches come last.
-const MODELS: [Model; 6] = [sony_mdr::MODEL, nothing_ear::MODEL, soundcore::MODEL, marshall::MODEL, jbl_flip7::MODEL, galaxy_buds::MODEL];
+const MODELS: [Model; 7] = [sony_mdr::MODEL, nothing_ear::MODEL, soundcore::MODEL, marshall::MODEL, jbl_flip7::MODEL, galaxy_buds::MODEL, oppo_melody::MODEL];
 
 pub fn poll(ctx: &mut PollContext) {
     READS.fetch_add(1, Ordering::Relaxed);

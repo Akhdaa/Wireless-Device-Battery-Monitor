@@ -134,6 +134,7 @@ pub mod niceboy;
 pub mod msi;
 pub mod ninjutso;
 pub mod nothing_ear;
+pub mod oppo_melody;
 pub mod nuphy;
 pub mod nzxt;
 pub mod piao;
