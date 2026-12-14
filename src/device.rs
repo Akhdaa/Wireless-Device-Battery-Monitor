@@ -742,6 +742,7 @@ pub fn poll_hardware(ids: &[(u16, u16)]) -> Vec<DeviceStatus> {
     drivers::hid_battery::poll(&mut ctx);
     drivers::playstation::poll(&mut ctx);
     drivers::generic::poll(&mut ctx);
+    drivers::autodetect::poll(&mut ctx);
     ctx.out
 }
 
@@ -1017,6 +1018,7 @@ fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
     drivers::generic::poll(&mut ctx);
     drivers::xbox_headset::poll(&mut ctx);
     drivers::xinput::poll(&mut ctx);
+    drivers::autodetect::poll(&mut ctx);
     ctx.out
 }
 

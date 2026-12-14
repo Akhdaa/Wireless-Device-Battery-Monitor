@@ -98,6 +98,15 @@ fn query(c: &HidColl) -> Option<Reply> {
     })
 }
 
+/// For the automatic pass over unknown devices (autodetect.rs): `Some(Some((level, charging)))` when the
+/// mouse answered, `Some(None)` when only the receiver did.
+pub(crate) fn autodetect_read(c: &HidColl) -> Option<Option<(i32, bool)>> {
+    query(c).map(|r| match r {
+        Reply::Battery { percent, charging } => Some((percent, charging)),
+        Reply::Offline => None,
+    })
+}
+
 fn key(vid: u16, pid: u16) -> String {
     if vid == VID { format!("drivercore:{}", hex4(pid)) } else { format!("drivercore:{}:{}", hex4(vid), hex4(pid)) }
 }

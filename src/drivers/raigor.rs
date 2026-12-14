@@ -49,7 +49,7 @@ pub fn decode(r: &[u8]) -> Option<(i32, bool)> {
     })
 }
 
-fn read(c: &HidColl) -> Option<(i32, bool)> {
+pub(crate) fn read(c: &HidColl) -> Option<(i32, bool)> {
     let d = HidDev::open(c)?;
     d.flush();
     if !d.write(&REQUEST) {

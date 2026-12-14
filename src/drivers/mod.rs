@@ -81,6 +81,7 @@ pub mod gsky;
 pub mod gamesir;
 pub mod gamesir_sapjoy;
 pub mod glorious;
+pub mod autodetect;
 pub mod generic;
 pub mod hyperx;
 pub mod hyperx_cloud2;

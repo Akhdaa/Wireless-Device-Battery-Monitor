@@ -295,6 +295,15 @@ fn read(c: &HidColl) -> Option<Reading> {
     }
 }
 
+/// For the automatic pass over unknown devices (autodetect.rs): `Some(Some((level, charging)))` when the
+/// mouse answered, `Some(None)` when only the receiver did.
+pub(crate) fn autodetect_read(c: &HidColl) -> Option<Option<(i32, bool)>> {
+    read(c).map(|r| match r {
+        Reading::Power(level, charging, _) => Some((level, charging)),
+        Reading::Away => None,
+    })
+}
+
 static NEXT_TRY: Mutex<Option<HashMap<(u16, u16), Instant>>> = Mutex::new(None);
 
 /// Last level each mouse reported on battery, for mice whose level reads high while charging.

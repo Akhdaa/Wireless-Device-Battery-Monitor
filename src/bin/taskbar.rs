@@ -421,6 +421,8 @@ const TEXT_SIZE_DEFAULT: u32 = 13;
 const ID_TEXT_SIZE_FIRST: usize = 230;
 const ID_TEXT_BOLD: usize = 236;
 const ID_PAUSE_IN_GAMES: usize = 250;
+/// "Try to read unknown devices" (experimental).
+const ID_TRY_UNKNOWN: usize = 259;
 const ID_CPU_REMOVE: usize = 251;
 /// "Mouse DPI on the hover card".
 const ID_MOUSE_DPI: usize = 252;
@@ -9170,6 +9172,8 @@ fn autostart_blocked() -> bool {
 const AUTOSTART_BLOCKED_LABEL: &str = n_("Automatically start with Windows (blocked: runs as administrator)");
 const AUTOSTART_BLOCKED_NOTICE: &str = n_("BatteryHub cannot start with Windows right now.\n\nIt is set to \"Run this program as an administrator\". Windows does not start such programs when you sign in, so the autostart entry is skipped.\n\nBatteryHub does not need administrator rights. To fix this, right-click batteryhub-taskbar.exe, open Properties > Compatibility, untick \"Run this program as an administrator\" (also under \"Change settings for all users\"), and click OK.");
 
+const TRY_UNKNOWN_WARNING: &str = n_("This is experimental.\n\nBatteryHub will send battery queries to wireless devices it does not know, when they look like a protocol several brands share. Only read queries are sent, but a device that speaks another protocol could react badly: show a wrong level, stay awake, or in rare cases need to be replugged.\n\nDevices that stay silent are asked less and less often, and controllers and bootloaders are never asked.\n\nTurn it on?");
+
 /// Says why autostart cannot work while the exe is marked to run as administrator.
 fn admin_autostart_notice() {
     unsafe {
@@ -9848,7 +9852,7 @@ fn menu_continuation(id: usize, devices: &[DeviceStatus]) -> MenuContinuation {
         ID_SILENT_UPDATE if silent_install() => Update,
         ID_BACKGROUND | ID_COMPACT | ID_SHOW_EMPTY | ID_LOCK_ORDER | ID_CHARGE_ANIM
         | ID_RING | ID_CONNECTION_ICONS | ID_LEVEL_COLORS | ID_GREY_CARD | ID_SHOW_BAR | ID_SHOW_PERCENT
-        | ID_CAPTIONS | ID_TEXT_BOLD | ID_AUTOSTART | ID_ON_CHANGE | ID_PAUSE_IN_GAMES | ID_MOUSE_DPI
+        | ID_CAPTIONS | ID_TEXT_BOLD | ID_AUTOSTART | ID_ON_CHANGE | ID_PAUSE_IN_GAMES | ID_TRY_UNKNOWN | ID_MOUSE_DPI
         | ID_SOUND_TOGGLE | ID_NOTIFY_FULL | ID_SOUND_TEST | ID_BEDTIME | ID_BEDTIME_TEST | ID_BEDTIME_NOT_GAMES | ID_BEDTIME_NOT_VIDEOS | ID_UNLINK_ALL | ID_SOUND_RESET | ID_TEMPERATURE_CELSIUS | ID_TEMPERATURE_FAHRENHEIT | ID_TEMPERATURE_TEXT => Update,
         id if (ID_TEXT_SIZE_FIRST..ID_TEXT_SIZE_FIRST + TEXT_SIZES.len()).contains(&id)
             || (ID_INTERVAL_BASE..ID_INTERVAL_BASE + INTERVALS.len()).contains(&id)
@@ -10303,6 +10307,8 @@ unsafe fn show_menu_once(
                 icons.set(reading, ID_ON_CHANGE as u32, false, ui::glyph::USB);
                 let _ = AppendMenuW(reading, MF_STRING | check(pause_in_games()), ID_PAUSE_IN_GAMES, &windows::core::HSTRING::from(tr("Pause battery reads while a game is full screen")));
                 icons.set(reading, ID_PAUSE_IN_GAMES as u32, false, ui::glyph::SILENT);
+                let _ = AppendMenuW(reading, MF_STRING | check(batteryhub::drivers::autodetect::enabled()), ID_TRY_UNKNOWN, &windows::core::HSTRING::from(tr("Try to read unknown devices (experimental)")));
+                icons.set(reading, ID_TRY_UNKNOWN as u32, false, ui::glyph::USB);
                 let _ = AppendMenuW(reading, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
                 let _ = AppendMenuW(
                     reading,
@@ -10796,6 +10802,25 @@ unsafe fn show_menu_once(
                     ON_CHANGE.store(2, std::sync::atomic::Ordering::Relaxed);
                 }
                 ID_PAUSE_IN_GAMES => save_dword("PauseInGames", !pause_in_games() as u32),
+                ID_TRY_UNKNOWN => {
+                    let on = !batteryhub::drivers::autodetect::enabled();
+                    // The warning comes first: a frame meant for another protocol can upset a device.
+                    let agreed = !on
+                        || {
+                            MessageBoxW(
+                                None,
+                                &windows::core::HSTRING::from(tr(TRY_UNKNOWN_WARNING)),
+                                &windows::core::HSTRING::from(tr("Try to read unknown devices (experimental)")),
+                                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+                            ) == IDYES
+                        };
+                    if agreed {
+                        save_dword(batteryhub::drivers::autodetect::VALUE, on as u32);
+                        if on {
+                            with_app(|a| a.manual_refresh(true));
+                        }
+                    }
+                }
                 ID_MOUSE_DPI => {
                     let on = !batteryhub::drivers::razer::dpi_shown();
                     save_dword(batteryhub::drivers::razer::DPI_VALUE, on as u32);
