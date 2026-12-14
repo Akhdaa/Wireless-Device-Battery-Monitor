@@ -16,7 +16,7 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDP_STATUS_SUCCESS, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, HidP_InitializeReportForID,
     HidP_Feature, HidP_Input, HidP_Output, PHIDP_PREPARSED_DATA,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile,
 };
@@ -68,9 +68,22 @@ impl HidColl {
     }
 }
 
-fn open_raw(path: &str, access: u32, overlapped: bool) -> Option<HANDLE> {
+fn open_raw(path: &str, access: u32, overlapped: bool) -> Result<HANDLE, u32> {
     let flags = if overlapped { FILE_FLAG_OVERLAPPED } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
-    unsafe { CreateFileW(&HSTRING::from(path), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None).ok().filter(|h| !h.is_invalid()) }
+    match unsafe { CreateFileW(&HSTRING::from(path), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None) } {
+        Ok(h) if !h.is_invalid() => Ok(h),
+        _ => Err(unsafe { GetLastError() }.0),
+    }
+}
+
+/// Why a collection could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// Another program has it open without sharing: Swarm II, or a vendor app, is using the device.
+    /// The device is there, so nothing can be said about it (#1263).
+    Held,
+    /// The device is gone (unplugged, or its path is stale).
+    Gone,
 }
 
 /// Paths of all present HID interfaces (sorted). Cheap: SetupAPI only, no device is opened - used
@@ -120,7 +133,7 @@ pub fn enum_hid() -> Vec<HidColl> {
             }
             let path_ptr = (*det).DevicePath.as_ptr();
             let path = PCWSTR(path_ptr).to_string().unwrap_or_default();
-            let Some(h) = open_raw(&path, 0, false) else { continue };
+            let Ok(h) = open_raw(&path, 0, false) else { continue };
             let mut c = HidColl { path, iface: -1, ..Default::default() };
             let mut a = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
             if HidD_GetAttributes(h, &mut a) {
@@ -191,7 +204,18 @@ fn read_matching_report<T>(timeout_ms: u64, mut read: impl FnMut(u32) -> Option<
 impl HidDev {
     /// Read/write, overlapped.
     pub fn open(c: &HidColl) -> Option<Self> {
-        open_raw(&c.path, GENERIC_READ.0 | GENERIC_WRITE.0, true).map(|h| Self { h, overlapped: true, c: c.clone() })
+        Self::open_checked(c).ok()
+    }
+
+    /// `open`, telling "another program holds it" from "it is gone".
+    pub fn open_checked(c: &HidColl) -> Result<Self, OpenFailure> {
+        open_raw(&c.path, GENERIC_READ.0 | GENERIC_WRITE.0, true)
+            .map(|h| Self { h, overlapped: true, c: c.clone() })
+            .map_err(|code| match code {
+                // Another program opened it without sharing, or it is not ours to open at all.
+                c if c == ERROR_SHARING_VIOLATION.0 || c == ERROR_ACCESS_DENIED.0 => OpenFailure::Held,
+                _ => OpenFailure::Gone,
+            })
     }
 
     /// Checks the collection's descriptor for a report ID in both directions without sending any report.
@@ -228,11 +252,11 @@ impl HidDev {
     }
     /// Read only, overlapped: for push-only collections another app may hold.
     pub fn open_read_only(c: &HidColl) -> Option<Self> {
-        open_raw(&c.path, GENERIC_READ.0, true).map(|h| Self { h, overlapped: true, c: c.clone() })
+        open_raw(&c.path, GENERIC_READ.0, true).ok().map(|h| Self { h, overlapped: true, c: c.clone() })
     }
     /// Zero access: enough for feature reports, works on mice/keyboards Windows holds exclusively.
     pub fn open_feature_only(c: &HidColl) -> Option<Self> {
-        open_raw(&c.path, 0, false).map(|h| Self { h, overlapped: false, c: c.clone() })
+        open_raw(&c.path, 0, false).ok().map(|h| Self { h, overlapped: false, c: c.clone() })
     }
 
     pub fn coll(&self) -> &HidColl {
@@ -451,7 +475,7 @@ impl Drop for HidDev {
 }
 
 pub fn product_string(c: &HidColl) -> String {
-    let Some(h) = open_raw(&c.path, 0, false) else { return String::new() };
+    let Ok(h) = open_raw(&c.path, 0, false) else { return String::new() };
     let mut name = [0u16; 128];
     let ok = unsafe { HidD_GetProductString(h, name.as_mut_ptr() as *mut c_void, (name.len() * 2 - 2) as u32) };
     unsafe {

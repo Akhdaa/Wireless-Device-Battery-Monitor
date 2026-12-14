@@ -15,10 +15,11 @@
 //! new session's. Key "250" = 1 while charging. 2287, the PC edition's dock (#921), is asked the same
 //! way; nobody has confirmed it.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
-use crate::hid::{self, HidColl, HidDev};
-use crate::util::{Deadline, sleep_ms};
+use crate::hid::{self, HidColl, HidDev, OpenFailure};
+use crate::util::{Deadline, debug_log, sleep_ms};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 const VID: u16 = 0x10F5;
 /// (pid, cable); transmitters first.
@@ -31,6 +32,25 @@ const READS: usize = 30;
 const PRO2: [(u16, bool); 5] = [(0x229B, false), (XBOX_2283, false), (0x2285, false), (PC_DOCK, false), (0x229E, true)];
 const XBOX_2283: u16 = 0x2283;
 const PC_DOCK: u16 = 0x2287;
+
+/// What one read of these headsets told us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reading {
+    Level(i32, bool),
+    /// The collection is there but could not be opened: another program holds it exclusively, as
+    /// Swarm II does. The headset is not asleep, it just cannot be asked right now, so its last level
+    /// stays instead of turning into "asleep" (#1263).
+    InUse,
+    /// Opened and asked, and nothing answered: the headset is off.
+    Silent,
+}
+
+/// Whether a reading that has no level is a headset that is off. A collection another program holds
+/// says nothing about the headset, and the unconfirmed PC dock is listed only once it has answered
+/// (#921, #1263).
+fn shows_asleep(reading: Reading, pid: u16) -> bool {
+    matches!(reading, Reading::Silent) && pid != PC_DOCK
+}
 
 /// One of the app's asks: a 62-byte output report 06 naming the record, with its kind and token.
 fn ask_record(kind: u8, token: [u8; 2], name: &[u8; 4]) -> [u8; 62] {
@@ -69,16 +89,20 @@ fn drain(d: &HidDev) {
     }
 }
 
-fn read(c: &HidColl) -> Option<i32> {
-    let d = HidDev::open(c)?;
+fn read(c: &HidColl) -> Reading {
+    let d = match HidDev::open_checked(c) {
+        Ok(d) => d,
+        Err(OpenFailure::Held) => return Reading::InUse,
+        Err(OpenFailure::Gone) => return Reading::Silent,
+    };
     drain(&d);
     if !send(&d, &ENABLE) {
-        return None;
+        return Reading::Silent;
     }
     sleep_ms(300); // the chip needs a moment
     drain(&d);
     if !send(&d, &GET_GSI) {
-        return None;
+        return Reading::Silent;
     }
     let mut payload = Vec::new();
     for _ in 0..READS {
@@ -89,10 +113,10 @@ fn read(c: &HidColl) -> Option<i32> {
         }
         payload.extend_from_slice(&r[3..3 + (r[1] as usize).min(r.len() - 3)]);
         if let Some(found) = level(&String::from_utf8_lossy(&payload)) {
-            return Some(found);
+            return Reading::Level(found, false);
         }
     }
-    None
+    Reading::Silent
 }
 
 /// "250" of the collected document: 1 while the battery is filling.
@@ -151,15 +175,43 @@ fn swarm_reply(bytes: &[u8]) -> Option<(i32, bool)> {
     })
 }
 
-fn ask_via_swarm(d: &HidDev, request: &[u8]) -> Option<(i32, bool)> {
+/// Swarm II's session log for this headset: it names each session YYYY_MM_DD_HH_MM_SS.txt.
+fn swarm_log() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(r"Turtle Beach\Swarm II\Log\STEALTH_PRO_II");
-    // Swarm names each session YYYY_MM_DD_HH_MM_SS.txt.
-    let entry = std::fs::read_dir(dir)
+    std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.path().extension().is_some_and(|s| s == "txt"))
-        .max_by_key(|e| e.file_name())?;
-    let mut log = std::fs::File::open(entry.path()).ok()?;
+        .max_by_key(|e| e.file_name())
+        .map(|e| e.path())
+}
+
+/// The newest complete GSI document in a session log: while Swarm II runs it reads this device's
+/// report queue, so the level it logged is the one the headset just reported. Nothing is asked or
+/// written for it (#921, #1263).
+fn log_level(text: &str) -> Option<(i32, bool)> {
+    text.lines().rev().find_map(|line| {
+        let (_, document) = line.split_once(" parse_coapResource data::")?;
+        if !document.starts_with(r#"{"OR":"GSI","KVP":{"#) || !document.ends_with("}}") {
+            return None;
+        }
+        // The dock's record has 240 (level) and 250 (charging), as the transmitters' has.
+        level(document).map(|level| (level, charging(document)))
+    })
+}
+
+/// That level, if Swarm II wrote it just now: an older one says nothing about the headset today.
+fn recent_swarm_level() -> Option<(i32, bool)> {
+    let path = swarm_log()?;
+    let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().ok()?;
+    if age > Duration::from_secs(30) {
+        return None;
+    }
+    log_level(&std::fs::read_to_string(path).ok()?)
+}
+
+fn ask_via_swarm(d: &HidDev, request: &[u8]) -> Option<(i32, bool)> {
+    let mut log = std::fs::File::open(swarm_log()?).ok()?;
     log.seek(SeekFrom::End(0)).ok()?;
     if !d.write(request) {
         return None;
@@ -182,24 +234,43 @@ fn ask_via_swarm(d: &HidDev, request: &[u8]) -> Option<(i32, bool)> {
 /// The session ask has been answered before: silence to it then means nobody is there.
 static SESSION_ANSWERS: AtomicBool = AtomicBool::new(false);
 
-fn read_pro2(c: &HidColl) -> Option<(i32, bool)> {
-    let d = HidDev::open(c)?;
+fn read_pro2(c: &HidColl) -> Reading {
+    debug_log(|| format!(
+        "stealthpro2 {:04X}:{:04X} iface {} in {} out {}, swarm log {:?}",
+        c.pid, c.usage_id, c.iface, c.in_len(), c.out_len(), swarm_log()
+    ));
+    let d = match HidDev::open_checked(c) {
+        Ok(d) => {
+            debug_log(|| format!("stealthpro2 {:04X}: opened", c.pid));
+            d
+        }
+        // Another program holding the collection, Swarm II for instance, is no reason to call the
+        // headset asleep (#1263).
+        Err(failure) => {
+            debug_log(|| format!("stealthpro2 {:04X}: open failed: {failure:?}", c.pid));
+            return match failure {
+                OpenFailure::Held => Reading::InUse,
+                OpenFailure::Gone => Reading::Silent,
+            };
+        }
+    };
     let session = (ask_record(0xC0, [0x4A, 0x01], b"SInf"), 10);
     let mut payload = Vec::new();
     let gsi = (ask_record(0x44, [0x14, 0x04], b"SGSI"), 16);
     let fresh = (ask_record(0x44, [0x11, 0x01], b"SGSI"), 6);
     if c.pid == XBOX_2283
-        && let Some(status) = ask_via_swarm(&d, &gsi.0)
+        && let Some((percent, charging)) = ask_via_swarm(&d, &gsi.0)
     {
-        return Some(status);
+        return Reading::Level(percent, charging);
     }
     for (i, (request, reads)) in [session, gsi, fresh].into_iter().enumerate() {
         if !d.write(&request) {
-            return None;
+            debug_log(|| format!("stealthpro2 {:04X}: asking {i} failed to write", c.pid));
+            return Reading::Silent;
         }
         if c.pid == XBOX_2283 && i > 0 {
-            if let Some(status) = read_xbox_gsi(&d) {
-                return Some(status);
+            if let Some((percent, charging)) = read_xbox_gsi(&d) {
+                return Reading::Level(percent, charging);
             }
             continue;
         }
@@ -213,27 +284,43 @@ fn read_pro2(c: &HidColl) -> Option<(i32, bool)> {
             let text = String::from_utf8_lossy(&payload);
             if c.pid == XBOX_2283 {
                 if text.contains("\"GSI\"")
-                    && let Some(status) = xbox_gsi(&text)
+                    && let Some((percent, charging)) = xbox_gsi(&text)
                 {
-                    return Some(status);
+                    return Reading::Level(percent, charging);
                 }
             } else if let Some(found) = level(&text) {
-                return Some((found, charging(&text)));
+                return Reading::Level(found, charging(&text));
             }
         }
+        debug_log(|| format!(
+            "stealthpro2 {:04X}: asking {i} read {} bytes {:?}",
+            c.pid,
+            payload.len(),
+            String::from_utf8_lossy(&payload).chars().take(120).collect::<String>()
+        ));
         // On 2283 Swarm II may also have consumed the session reply.
         if i == 0 && c.pid != XBOX_2283 {
             if !payload.is_empty() {
                 SESSION_ANSWERS.store(true, Ordering::Relaxed);
             } else if SESSION_ANSWERS.load(Ordering::Relaxed) {
-                return None;
+                return Reading::Silent;
             }
         }
     }
-    None
+    Reading::Silent
 }
 
 fn poll_pro2(ctx: &mut PollContext) {
+    // Everything the headset exposes helps when a collection cannot answer (#1263).
+    debug_log(|| {
+        let list: Vec<String> = ctx
+            .colls
+            .iter()
+            .filter(|c| c.vid == VID)
+            .map(|c| format!("{:04X} if{} {:04X}:{:04X} in {} out {}", c.pid, c.iface, c.usage_page, c.usage_id, c.in_len(), c.out_len()))
+            .collect();
+        format!("turtlebeach {VID:04X}: collections {list:?}")
+    });
     let mut silent = None;
     for (pid, cable) in PRO2 {
         if ctx.is_claimed(VID, pid) {
@@ -250,17 +337,30 @@ fn poll_pro2(ctx: &mut PollContext) {
             grace_sec: 300,
             ..Default::default()
         };
-        match read_pro2(&c) {
-            Some((percent, charging)) => {
-                ctx.add(DeviceStatus { percent, charging, ..base }, VID, pid);
-                for (other, _) in PRO2 {
-                    ctx.claim(VID, other);
-                }
-                return;
+        let reading = read_pro2(&c);
+        // Nothing came back: Swarm II reads this device's report queue and logs what it reads, so its
+        // session log is where a level could come from while it holds the queue (#1263). Only
+        // logged: a document from an old session must never show as a live level.
+        if !matches!(reading, Reading::Level(..)) {
+            debug_log(|| format!("stealthpro2 {:04X}: Swarm II's log holds {:?}", c.pid, recent_swarm_level()));
+        }
+        if let Reading::Level(percent, charging) = reading {
+            ctx.add(DeviceStatus { percent, charging, ..base }, VID, pid);
+            for (other, _) in PRO2 {
+                ctx.claim(VID, other);
             }
-            // The unconfirmed PC dock is listed only once it has answered.
-            None if pid != PC_DOCK => silent = silent.or(Some((DeviceStatus { asleep: true, ..base }, pid))),
-            None => {}
+            return;
+        }
+        // These products are ours whoever holds the collection: nothing else may probe them.
+        if reading == Reading::InUse {
+            for (other, _) in PRO2 {
+                ctx.claim(VID, other);
+            }
+            // The level read last stays: no entry means no "asleep" either (#1263).
+            return;
+        }
+        if shows_asleep(reading, pid) {
+            silent = silent.or(Some((DeviceStatus { asleep: true, ..base }, pid)));
         }
     }
     if let Some((s, pid)) = silent {
@@ -272,20 +372,26 @@ pub fn poll(ctx: &mut PollContext) {
     poll_pro2(ctx);
     let mut first = None;
     let mut found = None;
+    let mut in_use = false;
     for (pid, cable) in MODELS {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
         let colls = ctx.find(VID, pid, |c| c.page() == 0xFF13 && c.usage() == 0x0001 && c.in_len() > 0 && c.out_len() > 0);
         let Some(c) = colls.into_iter().next() else { continue };
-        let level = read(&c);
+        let reading = read(&c);
+        in_use |= reading == Reading::InUse;
         first.get_or_insert((pid, cable, c.clone()));
-        if let Some(level) = level {
+        if let Reading::Level(level, _) = reading {
             found = Some(((pid, cable, c), level));
             break;
         }
     }
     let Some(first) = first else { return };
+    // Another program holds the collection: nothing is added, so the level read before stays (#1263).
+    if found.is_none() && in_use {
+        return;
+    }
     let ((pid, cable, c), percent) = match found {
         Some((model, level)) => (model, Some(level)),
         None => (first, None),
@@ -341,6 +447,16 @@ mod tests {
     }
 
     #[test]
+    fn a_collection_another_program_holds_is_not_an_asleep_headset() {
+        // #1263: with Swarm II holding the dock, nothing is shown rather than a sleeping headset.
+        assert!(!shows_asleep(Reading::InUse, 0x229B));
+        assert!(!shows_asleep(Reading::InUse, PC_DOCK));
+        assert!(shows_asleep(Reading::Silent, 0x229B));
+        assert!(!shows_asleep(Reading::Silent, PC_DOCK)); // unconfirmed: listed only once it answers
+        assert!(!shows_asleep(Reading::Level(50, false), 0x229B));
+    }
+
+    #[test]
     fn pro2_xbox_2283_reads_the_middle_report_with_swarm_open() {
         // Report 07 (59 payload bytes) on firmware 4.107.703. Swarm II had read the header.
         let middle = r#"":"0","220":"My Headset","230":"2","240":"51","250":"1","26"#;
@@ -374,6 +490,19 @@ mod tests {
         );
         assert!(charging(r#"{"OR":"GSI","KVP":{"240":"86","250":"1"}}"#));
         assert!(!charging(r#"{"OR":"GSI","KVP":{"240":"86","250":"0"}}"#));
+    }
+
+    #[test]
+    fn swarm_log_gives_the_level_of_its_newest_gsi_document() {
+        let log = concat!(
+            "20261214_16:20:01:100 parse_coapResource data::{\"OR\":\"GSI\",\"KVP\":{\"240\":\"41\",\"250\":\"0\"}}\n",
+            "20261214_16:20:04:200 parse_coapResource data::{\"OR\":\"GSI\",\"KVP\":{\"240\":\"42\",\"250\":\"1\"}}\n",
+            "20261214_16:20:05:000 parse_coapResource data::{\"OR\":\"BT\",\"KVP\":{\"240\":\"9\",\"250\":\"0\"}}\n",
+        );
+        assert_eq!(log_level(log), Some((42, true)));
+        // A truncated last document falls back to the previous complete one.
+        assert_eq!(log_level(&format!("{log}20261214_16:20:06:000 parse_coapResource data::{{\"OR\":\"GSI\",\"KVP\":{{\"240\":\"4")), Some((42, true)));
+        assert_eq!(log_level("no gsi here"), None);
     }
 
     #[test]
