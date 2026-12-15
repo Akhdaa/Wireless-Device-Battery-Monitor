@@ -11,6 +11,15 @@
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::HidDev;
 use crate::util::{Deadline, clamp100, fnv1a, hex4};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The last level each pad reported, by its key: a poll that catches only reduced Bluetooth reports or
+/// no report in time shows it (marked as awaiting a report) instead of dropping the pad or showing "?".
+static LAST: Mutex<BTreeMap<String, (i32, bool, Instant)>> = Mutex::new(BTreeMap::new());
+/// How long a level is shown without a new report: a pad that is turned off leaves the HID list anyway.
+const HOLD: Duration = Duration::from_secs(30 * 60);
 
 /// Settings value (DWORD): 1 = ask a Bluetooth pad for its full reports.
 pub const BT_FULL_VALUE: &str = "PlayStationBluetooth";
@@ -76,15 +85,19 @@ pub fn poll(ctx: &mut PollContext) {
         if bt && full_reports {
             let _ = d.get_feature(0x05); // switches the controller to full reports
         }
-        let (mut pct, mut charging, mut found, mut reduced) = (-1, false, false, false);
-        let end = Deadline::in_ms(500);
+        let (mut pct, mut charging, mut found, mut reduced, mut no_controller) = (-1, false, false, false, false);
+        // A pad just asked for its full reports can take a while to send the first one.
+        let end = Deadline::in_ms(if bt && full_reports { 1500 } else { 500 });
         while !found && !end.passed() {
             let Some(r) = d.read(100).filter(|r| r.len() >= 10) else { continue };
             match decode_report(c.pid, bt, &r) {
                 Report::Battery(p, ch) => {
                     (pct, charging, found) = (p, ch, true);
                 }
-                Report::NoController => break, // wireless adapter without a controller
+                Report::NoController => {
+                    no_controller = true; // wireless adapter without a controller
+                    break;
+                }
                 Report::Reduced => {
                     reduced = true;
                     if !full_reports {
@@ -94,11 +107,27 @@ pub fn poll(ctx: &mut PollContext) {
                 Report::Other => {}
             }
         }
-        if !found && (full_reports || !reduced) {
+        let key = format!("ps:{}:{}", hex4(c.pid), fnv1a(&c.path));
+        let mut awaiting_report = false;
+        {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if found && pct >= 0 {
+                last.insert(key.clone(), (pct, charging, Instant::now()));
+            } else if no_controller {
+                last.remove(&key);
+            } else if let Some(&(p, ch, _)) = last.get(&key).filter(|&&(_, _, at)| at.elapsed() < HOLD) {
+                // only reduced reports or none in time: the pad is there, keep its last level
+                (pct, charging, found, awaiting_report) = (p, ch, true, true);
+            }
+        }
+        // Shown: with a level; with "?" when the pad answered (reduced reports) or was asked for full
+        // reports; hidden when an adapter has no controller or nothing answered unasked.
+        if no_controller || (!found && !reduced && !full_reports) {
             continue;
         }
         let s = DeviceStatus {
-            key: format!("ps:{}:{}", hex4(c.pid), fnv1a(&c.path)),
+            key,
+            awaiting_report,
             name: if is_ds4(c.pid) {
                 "DualShock 4"
             } else if c.pid == 0x0DF2 {
